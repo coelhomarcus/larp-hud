@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -10,13 +12,16 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateMutexW, GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, w};
 
 /// Command-line flag passed to a new instance started by "Restart as administrator".
 pub const RESTARTED_FLAG: &str = "--restarted";
+
+/// Command-line flag of the instance started by the elevated scheduled task.
+pub const FROM_TASK_FLAG: &str = "--from-task";
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("larp-hud");
@@ -116,6 +121,31 @@ pub fn relaunch_elevated() -> bool {
     result.0 as usize > 32
 }
 
+/// Name of the per-user scheduled task that the setup registers for "Always
+/// run as administrator". Must match `ElevatedTaskName` in `installer/larp-hud.iss`.
+fn elevated_task_name(user: &str) -> String {
+    format!("larp-hud-{user}")
+}
+
+/// Starts larp-hud through the elevated scheduled task, so it gets admin
+/// rights without a UAC prompt. Returns false when the user did not choose
+/// "Always run as administrator" in the setup (no such task).
+pub fn run_elevated_task() -> bool {
+    let (Some(user), Some(windows)) = (std::env::var_os("USERNAME"), std::env::var_os("SystemRoot")) else {
+        return false;
+    };
+    let name = elevated_task_name(&user.to_string_lossy());
+    // Full path, so a schtasks.exe next to the working directory is never picked.
+    Command::new(PathBuf::from(windows).join("System32").join("schtasks.exe"))
+        .args(["/run", "/tn", &name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn open_run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
     let mut key = HKEY::default();
     // SAFETY: valid predefined root key and static sub-key name.
@@ -165,5 +195,15 @@ pub fn set_autostart(enabled: bool) -> bool {
         };
         let _ = RegCloseKey(key);
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_name_matches_the_setup() {
+        assert_eq!(elevated_task_name("Lune"), "larp-hud-Lune");
     }
 }

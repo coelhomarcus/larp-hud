@@ -20,7 +20,14 @@ log messages. No exceptions.
      pinned in `installer/build.ps1`) and runs it silently when the "CPU
      temperature" task is ticked (default) and PawnIO 2.0.0+ is missing.
      Skipping the task only loses the CPU temperature.
-   - The uninstaller removes the app and the "Start with Windows" Run value.
+   - "Always run as administrator" (ticked by default) registers a per-user
+     scheduled task, `larp-hud-<user>`, with the highest run level. When
+     `larp-hud.exe` starts without admin rights it runs that task and exits
+     (`win::run_elevated_task`), so FPS and CPU temperature work without a
+     UAC prompt, also from "Start with Windows". The task never expires,
+     runs on battery and at normal priority; `--from-task` prevents a loop.
+   - The uninstaller removes the app, the "Start with Windows" Run value and
+     the scheduled tasks.
      It leaves PawnIO (shared with other tools; it has its own entry in
      Installed apps) and the settings.
    - `larp-hud.exe` itself stays one self-contained file: the C runtime is
@@ -280,10 +287,14 @@ Manual checks before a release:
 - Without admin: FPS shows "admin", CPU temperature shows `–` and the tray
   offers a restart; with admin, FPS appears in a DirectX game in borderless
   mode and the CPU temperature matches HWiNFO / Ryzen Master (Intel and AMD).
+- With "Always run as administrator": the Start menu entry, the post-setup
+  launch and "Start with Windows" open larp-hud elevated with no UAC prompt.
+  Without it: larp-hud starts without admin rights, as before.
 - Setup with the PawnIO task unticked: everything works except the CPU
   temperature.
 - Exit from the tray removes the icon and leaves no `larp-hud` process.
-- Uninstall removes the app and its Run value and keeps PawnIO.
+- Uninstall removes the app, its Run value and scheduled task, and keeps
+  PawnIO.
 
 ## Known limitations
 

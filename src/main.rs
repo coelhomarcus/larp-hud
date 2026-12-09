@@ -18,6 +18,12 @@ use windows::core::{PCWSTR, w};
 
 fn main() {
     let restarted = std::env::args().any(|a| a == win::RESTARTED_FLAG);
+    let from_task = std::env::args().any(|a| a == win::FROM_TASK_FLAG);
+    // "Always run as administrator" (a setup option): hand over to the elevated
+    // scheduled task. The flags stop a loop if the task cannot elevate.
+    if !restarted && !from_task && !win::is_elevated() && win::run_elevated_task() {
+        return;
+    }
     let lock = if restarted { win::SingleInstance::acquire_with_retry() } else { win::SingleInstance::acquire() };
     let Some(_lock) = lock else {
         // Another instance is already running; it owns the tray icon.

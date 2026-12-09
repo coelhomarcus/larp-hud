@@ -30,8 +30,9 @@ rate 99% of frames beat, which drops when the game stutters.
 ## Good to know
 
 - **FPS and CPU temperature need admin.** Windows only allows FPS tracing
-  (ETW) and the PawnIO driver for administrators; the tray offers a restart
-  as admin.
+  (ETW) and the PawnIO driver for administrators. Keep "Always run as
+  administrator" ticked in the setup and larp-hud starts elevated without a
+  UAC prompt; otherwise the tray offers a restart as admin.
 - **Use borderless or windowed mode.** Exclusive fullscreen draws over every
   window, and getting above it would mean hooking the game.
 - **CPU temperature uses a driver.** Windows has no API for it, so the setup
