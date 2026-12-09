@@ -196,6 +196,9 @@ fn gpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Line {
     let (usage, vram) =
         if system_wide { (s.gpu.total_percent, s.gpu.vram_used) } else { (s.gpu.process_percent, s.gpu.process_vram) };
     let mut line = vec![label("GPU", Tone::Gpu), value(format!(" {}", percent(usage)))];
+    if detailed && let Some(clock) = s.gpu.clock_ghz {
+        line.extend([value(format!("  {clock:.2}")), unit("GHz")]);
+    }
     temperature(&mut line, s.gpu.temperature_c);
     if detailed {
         line.extend([value(format!("  {}", gigabytes(vram, s.gpu.vram_total))), unit("GB")]);
@@ -255,6 +258,7 @@ mod tests {
                 process_vram: Some(14 * GB),
                 vram_used: Some(15 * GB),
                 temperature_c: Some(57.0),
+                clock_ghz: Some(2.61),
             },
             ram: Some((14 * GB, 32 * GB)),
             ..Default::default()
@@ -285,7 +289,7 @@ mod tests {
     fn full_mode() {
         assert_eq!(
             app(&sample(), Mode::Full),
-            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
@@ -305,7 +309,7 @@ mod tests {
     fn hardware_mode() {
         assert_eq!(
             app(&sample(), Mode::Hardware),
-            "CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
@@ -314,7 +318,7 @@ mod tests {
         let config = Config { mode: Mode::Full, system_wide: true, ..Default::default() };
         assert_eq!(
             text(&build(&sample(), &config)),
-            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
+            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  2.61GHz  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
         );
     }
 

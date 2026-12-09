@@ -24,8 +24,8 @@ of it, and lives in the system tray.
    | Benchmark | `FPS 143 ↓121 ↑165 │ 1% LOW 98 │ 6.99ms │ frame graph` |
    | Compact | `FPS 65 ↓59 ↑69 │ CPU 28% 61℃ │ GPU 60% 57℃` |
    | Temperatures | `CPU 61℃ │ GPU 57℃` |
-   | Hardware | `CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
-   | Full | `FPS 57 ↓44 ↑69 1% LOW 38 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
+   | Hardware | `CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 2.61GHz 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
+   | Full | `FPS 57 ↓44 ↑69 1% LOW 38 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 2.61GHz 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
 
    - `↓` / `↑`: lowest / highest FPS over the last 10 seconds.
    - `1% LOW`: the frame rate 99% of the frames of the last 10 seconds beat;
@@ -87,7 +87,7 @@ system_wide = false         # whole-PC usage instead of the focused app
 | CPU usage / clocks | `GetProcessTimes` (app), processor performance counters (whole PC, clocks) |
 | RAM | `GetProcessMemoryInfo`, `GlobalMemoryStatusEx` |
 | GPU / VRAM | Windows GPU performance counters (same as Task Manager), DXGI |
-| GPU temperature | WDDM adapter performance data (same as Task Manager) |
+| GPU temperature / clock | WDDM adapter performance data (same as Task Manager) |
 | CPU temperature | HWiNFO shared memory, if running |
 
 ## Building

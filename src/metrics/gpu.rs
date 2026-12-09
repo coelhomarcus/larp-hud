@@ -1,16 +1,17 @@
-//! GPU utilization, video memory and temperature.
+//! GPU utilization, video memory, core clock and temperature.
 //!
 //! Utilization and memory come from the Windows GPU performance counters
-//! (the ones Task Manager uses); temperature comes from the WDDM adapter
-//! performance data (also what Task Manager shows). Both are vendor-neutral
+//! (the ones Task Manager uses); clock and temperature come from the WDDM
+//! adapter performance data (also what Task Manager shows). Both are vendor-neutral
 //! (NVIDIA, AMD, Intel), need no driver SDK, no admin rights and no access to
 //! the target process.
 
 use std::collections::HashMap;
 
 use windows::Wdk::Graphics::Direct3D::{
-    D3DKMT_ADAPTER_PERFDATA, D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
-    D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERPERFDATA,
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_CLOSEADAPTER, D3DKMT_NODE_PERFDATA, D3DKMT_OPENADAPTERFROMLUID,
+    D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo,
+    KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_NODEPERFDATA, KMTQUERYADAPTERINFOTYPE,
 };
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
@@ -33,6 +34,8 @@ pub struct GpuSample {
     pub vram_used: Option<u64>,
     /// Hottest GPU, in degrees Celsius.
     pub temperature_c: Option<f32>,
+    /// Fastest GPU's current core (3D engine) clock, in GHz.
+    pub clock_ghz: Option<f32>,
 }
 
 /// PDH counters for GPU usage; missing on some VMs.
@@ -68,6 +71,7 @@ impl GpuSampler {
         let mut sample = GpuSample {
             vram_total: self.vram_total,
             temperature_c: self.adapters.iter().filter_map(|luid| adapter_temperature(*luid)).reduce(f32::max),
+            clock_ghz: self.adapters.iter().filter_map(|luid| adapter_clock_ghz(*luid)).reduce(f32::max),
             ..Default::default()
         };
         let Some(c) = &self.counters else { return sample };
@@ -163,25 +167,39 @@ fn hardware_adapters() -> (Vec<LUID>, Option<u64>) {
 }
 
 /// GPU temperature reported by the WDDM driver (WDDM 2.5+), in Celsius.
-fn adapter_temperature(luid: LUID) -> Option<f32> {
-    // SAFETY: the adapter handle is closed before returning; the query buffer
-    // is a properly sized, zero-initialised D3DKMT_ADAPTER_PERFDATA.
+/// Runs one `D3DKMTQueryAdapterInfo` query of type `kind` on the adapter
+/// `luid`, starting from `data` (which carries input fields such as the node).
+fn query_adapter<T: Copy>(luid: LUID, kind: KMTQUERYADAPTERINFOTYPE, mut data: T) -> Option<T> {
+    // SAFETY: the adapter handle is closed before returning; `data` is a
+    // plain-old-data D3DKMT struct whose exact size is passed with it.
     unsafe {
         let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, hAdapter: 0 };
         D3DKMTOpenAdapterFromLuid(&mut open).ok().ok()?;
-        let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
         let mut query = D3DKMT_QUERYADAPTERINFO {
             hAdapter: open.hAdapter,
-            Type: KMTQAITYPE_ADAPTERPERFDATA,
-            pPrivateDriverData: &mut perf as *mut _ as *mut _,
-            PrivateDriverDataSize: size_of::<D3DKMT_ADAPTER_PERFDATA>() as u32,
+            Type: kind,
+            pPrivateDriverData: &mut data as *mut T as *mut _,
+            PrivateDriverDataSize: size_of::<T>() as u32,
         };
         let status = D3DKMTQueryAdapterInfo(&mut query);
         let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter });
         status.ok().ok()?;
-        // Reported in deci-Celsius; 0 means the driver does not expose it.
-        (perf.Temperature > 0).then(|| perf.Temperature as f32 / 10.0)
     }
+    Some(data)
+}
+
+fn adapter_temperature(luid: LUID) -> Option<f32> {
+    let perf = query_adapter(luid, KMTQAITYPE_ADAPTERPERFDATA, D3DKMT_ADAPTER_PERFDATA::default())?;
+    // Reported in deci-Celsius; 0 means the driver does not expose it.
+    (perf.Temperature > 0).then(|| perf.Temperature as f32 / 10.0)
+}
+
+/// Core clock of node 0, the 3D engine on NVIDIA, AMD and Intel drivers.
+fn adapter_clock_ghz(luid: LUID) -> Option<f32> {
+    let node = D3DKMT_NODE_PERFDATA { NodeOrdinal: 0, ..Default::default() };
+    let perf = query_adapter(luid, KMTQAITYPE_NODEPERFDATA, node)?;
+    // In Hz; 0 means the driver does not expose it.
+    (perf.Frequency > 0).then(|| (perf.Frequency as f64 / 1e9) as f32)
 }
 
 #[cfg(test)]
