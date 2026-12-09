@@ -1,10 +1,11 @@
 //! Turns a metrics [`Snapshot`] into a styled single-line layout that mirrors
 //! the Steam performance overlay. Pure logic, no Win32, fully unit-testable.
 //!
-//! Per-application values (CPU %, GPU %, VRAM, RAM) belong to the focused
-//! app; hardware values (clocks, temperatures, totals) are system-wide.
+//! Usage values (CPU %, GPU %, VRAM, RAM) belong to the focused app, or to
+//! the whole PC when `system_wide` is set; hardware values (clocks,
+//! temperatures, totals) are always system-wide. FPS is always the app's.
 
-use crate::config::Mode;
+use crate::config::{Config, Mode};
 use crate::metrics::Snapshot;
 
 /// Semantic color; the renderer maps it to an actual color.
@@ -89,23 +90,26 @@ fn gigabytes(used: Option<u64>, total: Option<u64>) -> String {
     }
 }
 
-/// Builds the overlay line for `mode`. Empty for [`Mode::Off`].
-pub fn build(s: &Snapshot, mode: Mode) -> Line {
-    match mode {
+/// Builds the overlay line for the configured mode. Empty for [`Mode::Off`].
+pub fn build(s: &Snapshot, config: &Config) -> Line {
+    let all = config.system_wide;
+    match config.mode {
         Mode::Off => Vec::new(),
         Mode::Fps => fps_only(s),
         Mode::Graph => [fps(s), vec![Item::Separator], graph(s)].concat(),
-        Mode::Compact => [fps(s), vec![Item::Separator], cpu(s, false), vec![Item::Separator], gpu(s, false)].concat(),
+        Mode::Compact => {
+            [fps(s), vec![Item::Separator], cpu(s, all, false), vec![Item::Separator], gpu(s, all, false)].concat()
+        }
         Mode::Full => [
             fps(s),
             vec![Item::Separator],
             graph(s),
             vec![Item::Separator],
-            cpu(s, true),
+            cpu(s, all, true),
             vec![Item::Separator],
-            gpu(s, true),
+            gpu(s, all, true),
             vec![Item::Separator],
-            ram(s),
+            ram(s, all),
         ]
         .concat(),
     }
@@ -142,9 +146,9 @@ fn temperature(line: &mut Line, celsius: Option<f32>) {
     line.extend([value(format!("  {}", int(celsius))), unit("℃")]);
 }
 
-fn cpu(s: &Snapshot, detailed: bool) -> Line {
-    let app = s.process.as_ref().and_then(|p| p.cpu_percent);
-    let mut line = vec![label("CPU", Tone::Cpu), value(format!(" {}", percent(app)))];
+fn cpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Line {
+    let usage = if system_wide { s.cpu.total_percent } else { s.process.as_ref().and_then(|p| p.cpu_percent) };
+    let mut line = vec![label("CPU", Tone::Cpu), value(format!(" {}", percent(usage)))];
     if detailed && let Some(clock) = s.cpu.clock_ghz {
         let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
         line.extend([value(format!("  {clock:.2}{max}")), unit("GHz")]);
@@ -153,18 +157,20 @@ fn cpu(s: &Snapshot, detailed: bool) -> Line {
     line
 }
 
-fn gpu(s: &Snapshot, detailed: bool) -> Line {
-    let mut line = vec![label("GPU", Tone::Gpu), value(format!(" {}", percent(s.gpu.process_percent)))];
+fn gpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Line {
+    let (usage, vram) =
+        if system_wide { (s.gpu.total_percent, s.gpu.vram_used) } else { (s.gpu.process_percent, s.gpu.process_vram) };
+    let mut line = vec![label("GPU", Tone::Gpu), value(format!(" {}", percent(usage)))];
     temperature(&mut line, s.gpu.temperature_c);
     if detailed {
-        line.extend([value(format!("  {}", gigabytes(s.gpu.process_vram, s.gpu.vram_total))), unit("GB")]);
+        line.extend([value(format!("  {}", gigabytes(vram, s.gpu.vram_total))), unit("GB")]);
     }
     line
 }
 
-fn ram(s: &Snapshot) -> Line {
-    let app = s.process.as_ref().and_then(|p| p.ram_bytes);
-    vec![label("RAM", Tone::Ram), value(format!(" {}", gigabytes(app, s.ram.map(|r| r.1)))), unit("GB")]
+fn ram(s: &Snapshot, system_wide: bool) -> Line {
+    let used = if system_wide { s.ram.map(|r| r.0) } else { s.process.as_ref().and_then(|p| p.ram_bytes) };
+    vec![label("RAM", Tone::Ram), value(format!(" {}", gigabytes(used, s.ram.map(|r| r.1)))), unit("GB")]
 }
 
 #[cfg(test)]
@@ -184,6 +190,11 @@ mod tests {
             .collect()
     }
 
+    /// Builds `mode` for the focused app.
+    fn app(s: &Snapshot, mode: Mode) -> String {
+        text(&build(s, &Config { mode, ..Default::default() }))
+    }
+
     fn sample() -> Snapshot {
         Snapshot {
             process: Some(ProcessSample {
@@ -199,12 +210,14 @@ mod tests {
                 frame_fps: vec![60.0, 30.0, 190.0],
             }),
             fps_available: true,
-            cpu: CpuSample { clock_ghz: Some(4.18), max_clock_ghz: Some(4.3) },
+            cpu: CpuSample { total_percent: Some(41.0), clock_ghz: Some(4.18), max_clock_ghz: Some(4.3) },
             cpu_temperature_c: Some(62.4),
             gpu: GpuSample {
                 process_percent: Some(58.0),
+                total_percent: Some(73.0),
                 vram_total: Some(16 * GB),
                 process_vram: Some(14 * GB),
+                vram_used: Some(15 * GB),
                 temperature_c: Some(57.0),
             },
             ram: Some((14 * GB, 32 * GB)),
@@ -214,29 +227,38 @@ mod tests {
 
     #[test]
     fn off_is_empty() {
-        assert!(build(&sample(), Mode::Off).is_empty());
+        assert!(app(&sample(), Mode::Off).is_empty());
     }
 
     #[test]
     fn fps_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Fps)), "57");
+        assert_eq!(app(&sample(), Mode::Fps), "57");
     }
 
     #[test]
     fn graph_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Graph)), "FPS 57  ↓44 ↑69 | [graph]");
+        assert_eq!(app(&sample(), Mode::Graph), "FPS 57  ↓44 ↑69 | [graph]");
     }
 
     #[test]
     fn compact_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Compact)), "FPS 57  ↓44 ↑69 | CPU 27%  62℃ | GPU 58%  57℃");
+        assert_eq!(app(&sample(), Mode::Compact), "FPS 57  ↓44 ↑69 | CPU 27%  62℃ | GPU 58%  57℃");
     }
 
     #[test]
     fn full_mode() {
         assert_eq!(
-            text(&build(&sample(), Mode::Full)),
+            app(&sample(), Mode::Full),
             "FPS 57  ↓44 ↑69 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+        );
+    }
+
+    #[test]
+    fn system_wide_full_mode() {
+        let config = Config { mode: Mode::Full, system_wide: true, ..Default::default() };
+        assert_eq!(
+            text(&build(&sample(), &config)),
+            "FPS 57  ↓44 ↑69 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
         );
     }
 
@@ -244,13 +266,13 @@ mod tests {
     fn missing_sensors() {
         let s = Snapshot { cpu_temperature_c: None, cpu: CpuSample::default(), ..sample() };
         // Unknown clocks are omitted; unknown temperatures stay visible.
-        assert_eq!(text(&cpu(&s, true)), "CPU 27%  –℃");
+        assert_eq!(text(&cpu(&s, false, true)), "CPU 27%  –℃");
     }
 
     #[test]
     fn missing_admin_is_explained() {
         let s = Snapshot { fps_available: false, ..sample() };
-        assert_eq!(text(&build(&s, Mode::Fps)), "admin");
+        assert_eq!(app(&s, Mode::Fps), "admin");
         assert_eq!(text(&fps(&s)), "FPS admin");
     }
 

@@ -23,18 +23,28 @@ use super::pdh::{self, FMT_DOUBLE, FMT_LARGE, Query};
 pub struct GpuSample {
     /// Busiest engine used by the target process, 0-100.
     pub process_percent: Option<f32>,
+    /// Busiest engine across all processes and adapters, 0-100.
+    pub total_percent: Option<f32>,
     /// Dedicated video memory installed (hardware adapters only).
     pub vram_total: Option<u64>,
     /// Dedicated video memory used by the target process.
     pub process_vram: Option<u64>,
+    /// Dedicated video memory used by all processes.
+    pub vram_used: Option<u64>,
     /// Hottest GPU, in degrees Celsius.
     pub temperature_c: Option<f32>,
 }
 
-pub struct GpuSampler {
-    query: Option<Query>,
+/// PDH counters for GPU usage; missing on some VMs.
+struct Counters {
+    query: Query,
     engine: PDH_HCOUNTER,
     process_memory: PDH_HCOUNTER,
+    adapter_memory: PDH_HCOUNTER,
+}
+
+pub struct GpuSampler {
+    counters: Option<Counters>,
     adapters: Vec<LUID>,
     vram_total: Option<u64>,
     buffer: Vec<u64>,
@@ -44,18 +54,14 @@ impl GpuSampler {
     pub fn new() -> Self {
         let (adapters, vram_total) = hardware_adapters();
         let counters = Query::open().and_then(|query| {
-            let engine = query.add(w!("\\GPU Engine(*)\\Utilization Percentage"))?;
-            let process_memory = query.add(w!("\\GPU Process Memory(*)\\Dedicated Usage"))?;
+            let engine = query.add(w!(r"\GPU Engine(*)\Utilization Percentage"))?;
+            let process_memory = query.add(w!(r"\GPU Process Memory(*)\Dedicated Usage"))?;
+            let adapter_memory = query.add(w!(r"\GPU Adapter Memory(*)\Dedicated Usage"))?;
             // Rate counters need a first collection before they produce values.
             query.collect();
-            Some((query, engine, process_memory))
+            Some(Counters { query, engine, process_memory, adapter_memory })
         });
-        let (query, engine, process_memory) = match counters {
-            Some((q, e, m)) => (Some(q), e, m),
-            // GPU counters are missing on some VMs; temperature may still work.
-            None => (None, PDH_HCOUNTER::default(), PDH_HCOUNTER::default()),
-        };
-        Self { query, engine, process_memory, adapters, vram_total, buffer: Vec::new() }
+        Self { counters, adapters, vram_total, buffer: Vec::new() }
     }
 
     pub fn sample(&mut self, target_pid: Option<u32>) -> GpuSample {
@@ -64,31 +70,52 @@ impl GpuSampler {
             temperature_c: self.adapters.iter().filter_map(|luid| adapter_temperature(*luid)).reduce(f32::max),
             ..Default::default()
         };
-        let (Some(query), Some(pid)) = (&self.query, target_pid) else { return sample };
-        if !query.collect() {
+        let Some(c) = &self.counters else { return sample };
+        if !c.query.collect() {
             return sample;
         }
 
-        let mut engines: HashMap<String, f64> = HashMap::new();
-        let engine_ok = pdh::read_array(self.engine, FMT_DOUBLE, &mut self.buffer, |name, value| {
-            let Some(instance) = EngineInstance::parse(name).filter(|i| i.pid == pid) else { return };
+        // Per engine: summed over all processes, and over the target only.
+        let mut all: HashMap<String, f64> = HashMap::new();
+        let mut target: HashMap<String, f64> = HashMap::new();
+        let engine_ok = pdh::read_array(c.engine, FMT_DOUBLE, &mut self.buffer, |name, value| {
+            let Some(instance) = EngineInstance::parse(name) else { return };
             // SAFETY: requested as a double.
-            *engines.entry(instance.engine.to_owned()).or_default() += unsafe { value.doubleValue };
-        });
-        if engine_ok {
-            sample.process_percent = Some(engines.values().copied().fold(0.0f64, f64::max).clamp(0.0, 100.0) as f32);
-        }
-
-        let mut vram = 0u64;
-        let memory_ok = pdh::read_array(self.process_memory, FMT_LARGE, &mut self.buffer, |name, value| {
-            if parse_pid(name) == Some(pid) {
-                // SAFETY: requested as a 64-bit integer.
-                vram += unsafe { value.largeValue }.max(0) as u64;
+            let value = unsafe { value.doubleValue };
+            *all.entry(instance.engine.to_owned()).or_default() += value;
+            if Some(instance.pid) == target_pid {
+                *target.entry(instance.engine.to_owned()).or_default() += value;
             }
         });
-        sample.process_vram = memory_ok.then_some(vram);
+        if engine_ok {
+            sample.total_percent = Some(busiest(&all));
+            sample.process_percent = target_pid.map(|_| busiest(&target));
+        }
+
+        if let Some(pid) = target_pid {
+            let mut vram = 0u64;
+            let ok = pdh::read_array(c.process_memory, FMT_LARGE, &mut self.buffer, |name, value| {
+                if parse_pid(name) == Some(pid) {
+                    // SAFETY: requested as a 64-bit integer.
+                    vram += unsafe { value.largeValue }.max(0) as u64;
+                }
+            });
+            sample.process_vram = ok.then_some(vram);
+        }
+
+        let mut used = 0u64;
+        let ok = pdh::read_array(c.adapter_memory, FMT_LARGE, &mut self.buffer, |_, value| {
+            // SAFETY: requested as a 64-bit integer.
+            used += unsafe { value.largeValue }.max(0) as u64;
+        });
+        sample.vram_used = ok.then_some(used);
         sample
     }
+}
+
+/// Task Manager's definition of GPU usage: the busiest engine.
+fn busiest(engines: &HashMap<String, f64>) -> f32 {
+    engines.values().copied().fold(0.0f64, f64::max).clamp(0.0, 100.0) as f32
 }
 
 /// A parsed `GPU Engine` instance name, e.g.

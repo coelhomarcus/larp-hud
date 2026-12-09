@@ -74,6 +74,9 @@ pub struct Config {
     pub update_interval_ms: u64,
     /// Hide the overlay from screenshots, recordings and streams.
     pub hide_from_capture: bool,
+    /// Show whole-PC usage instead of the focused app's share. FPS always
+    /// belongs to the focused app.
+    pub system_wide: bool,
 }
 
 impl Default for Config {
@@ -85,6 +88,7 @@ impl Default for Config {
             background_opacity: 0.9,
             update_interval_ms: 1000,
             hide_from_capture: false,
+            system_wide: false,
         }
     }
 }

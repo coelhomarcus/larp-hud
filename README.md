@@ -28,9 +28,11 @@ of it, and lives in the system tray.
    - `CPU 27%`: the app's share of the whole CPU, like Task Manager.
    - GPU %, VRAM and RAM belong to the focused app; clocks, temperatures and
      totals are system-wide.
+   - Tick **Whole PC usage** in the tray menu to show CPU, GPU, VRAM and RAM
+     for the entire machine instead. FPS always belongs to the focused app.
 
-3. Right-click the tray icon for position (any screen corner), background
-   opacity, "Hide from screen capture", "Start with Windows" and Exit.
+3. The tray menu also has position (any screen corner), background opacity,
+   "Hide from screen capture", "Start with Windows" and Exit.
 
 ### CPU temperature needs HWiNFO
 
@@ -65,6 +67,7 @@ font_size = 14.0            # at 100% display scaling
 background_opacity = 0.9    # 0.0 - 1.0 (also in the tray menu)
 update_interval_ms = 1000   # 250 - 5000
 hide_from_capture = false   # hide the overlay from screenshots and streams
+system_wide = false         # whole-PC usage instead of the focused app
 ```
 
 ## How it works
@@ -72,7 +75,7 @@ hide_from_capture = false   # hide the overlay from screenshots and streams
 | Metric | Source |
 | --- | --- |
 | FPS / frame graph | ETW present events from DXGI and D3D9, or the graphics kernel for OpenGL / Vulkan |
-| CPU usage / clocks | `GetProcessTimes`, processor performance counters |
+| CPU usage / clocks | `GetProcessTimes` (app), processor performance counters (whole PC, clocks) |
 | RAM | `GetProcessMemoryInfo`, `GlobalMemoryStatusEx` |
 | GPU / VRAM | Windows GPU performance counters (same as Task Manager), DXGI |
 | GPU temperature | WDDM adapter performance data (same as Task Manager) |

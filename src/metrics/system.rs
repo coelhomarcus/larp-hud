@@ -8,6 +8,8 @@ use super::pdh::{self, FMT_DOUBLE, Query};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CpuSample {
+    /// Whole-machine CPU usage, 0-100, as Task Manager reports it.
+    pub total_percent: Option<f32>,
     /// Average effective clock across all cores, in GHz.
     pub clock_ghz: Option<f32>,
     /// Fastest core's effective clock, in GHz.
@@ -16,6 +18,7 @@ pub struct CpuSample {
 
 pub struct CpuSampler {
     query: Query,
+    utility: PDH_HCOUNTER,
     performance: PDH_HCOUNTER,
     frequency: PDH_HCOUNTER,
     buffer: Vec<u64>,
@@ -24,20 +27,25 @@ pub struct CpuSampler {
 impl CpuSampler {
     pub fn new() -> Option<Self> {
         let query = Query::open()?;
+        // "% Processor Utility" is what Task Manager shows (it accounts for boost clocks).
+        let utility = query.add(w!("\\Processor Information(_Total)\\% Processor Utility"))?;
         let performance = query.add(w!("\\Processor Information(*)\\% Processor Performance"))?;
         let frequency = query.add(w!("\\Processor Information(*)\\Processor Frequency"))?;
         // Rate counters need a first collection before they produce values.
         query.collect();
-        Some(Self { query, performance, frequency, buffer: Vec::new() })
+        Some(Self { query, utility, performance, frequency, buffer: Vec::new() })
     }
 
     pub fn sample(&mut self) -> CpuSample {
         if !self.query.collect() {
             return CpuSample::default();
         }
+        let mut utility = CoreValues::default();
         let mut performance = CoreValues::default();
         let mut frequency = CoreValues::default();
-        for (counter, values) in [(self.performance, &mut performance), (self.frequency, &mut frequency)] {
+        for (counter, values) in
+            [(self.utility, &mut utility), (self.performance, &mut performance), (self.frequency, &mut frequency)]
+        {
             pdh::read_array(counter, FMT_DOUBLE, &mut self.buffer, |name, value| {
                 // SAFETY: requested as a double.
                 values.push(name, unsafe { value.doubleValue });
@@ -48,7 +56,12 @@ impl CpuSampler {
         let base_mhz = frequency.total.or(frequency.cores.iter().copied().reduce(f64::max));
         let ghz = |perf: f64| base_mhz.map(|mhz| (mhz * perf / 100.0 / 1000.0) as f32);
         let max_perf = performance.cores.iter().copied().reduce(f64::max);
-        CpuSample { clock_ghz: performance.total.and_then(ghz), max_clock_ghz: max_perf.and_then(ghz) }
+        CpuSample {
+            // Task Manager caps the boost-adjusted utility at 100%.
+            total_percent: utility.total.map(|u| u.clamp(0.0, 100.0) as f32),
+            clock_ghz: performance.total.and_then(ghz),
+            max_clock_ghz: max_perf.and_then(ghz),
+        }
     }
 }
 

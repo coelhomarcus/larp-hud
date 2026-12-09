@@ -110,6 +110,9 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |
 | GPU temperature | `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` | WDDM 2.5+ drivers, hottest adapter. |
 | App RAM | `GetProcessMemoryInfo` working set | Shown as app / installed. |
+| Whole-PC CPU % | PDH `Processor Information(_Total)\% Processor Utility` | Only with `system_wide`; capped at 100 like Task Manager. |
+| Whole-PC GPU %, VRAM | PDH `GPU Engine` (all pids), `GPU Adapter Memory` | Only with `system_wide`. |
+| Whole-PC RAM | `GlobalMemoryStatusEx` | Only with `system_wide`. |
 
 ### Visual design
 

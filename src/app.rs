@@ -31,6 +31,7 @@ const CMD_HIDE_FROM_CAPTURE: usize = 300;
 const CMD_AUTOSTART: usize = 301;
 const CMD_RESTART_ADMIN: usize = 302;
 const CMD_GET_HWINFO: usize = 303;
+const CMD_SYSTEM_WIDE: usize = 304;
 const CMD_EXIT: usize = 399;
 const CMD_OPACITY_BASE: usize = 400;
 
@@ -190,7 +191,7 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        let line = layout::build(&self.snapshot, self.config.mode);
+        let line = layout::build(&self.snapshot, &self.config);
         if self.overlay.show(&line, &self.config, self.snapshot.foreground_hwnd).is_err() {
             self.overlay.hide();
         }
@@ -222,6 +223,11 @@ impl App {
                 self.config.hide_from_capture = !self.config.hide_from_capture;
                 self.overlay.set_hidden_from_capture(self.config.hide_from_capture);
                 self.config.save();
+            }
+            CMD_SYSTEM_WIDE => {
+                self.config.system_wide = !self.config.system_wide;
+                self.config.save();
+                self.redraw();
             }
             CMD_AUTOSTART => {
                 win::set_autostart(!win::autostart_enabled());
@@ -274,6 +280,13 @@ impl App {
             append(menu, MF_POPUP, opacities.0 as usize, "Background opacity");
             append(menu, MF_SEPARATOR, 0, "");
             let check = |on: bool| if on { MF_CHECKED } else { Default::default() };
+            append(
+                menu,
+                MF_STRING | check(self.config.system_wide),
+                CMD_SYSTEM_WIDE,
+                "Whole PC usage (instead of the focused app)",
+            );
+            append(menu, MF_SEPARATOR, 0, "");
             append(
                 menu,
                 MF_STRING | check(self.config.hide_from_capture),
