@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+#[cfg(debug_assertions)]
+pub use demo::preview_snapshot;
 pub use fps::FpsSample;
 pub use gpu::GpuSample;
 pub use process::ProcessSample;

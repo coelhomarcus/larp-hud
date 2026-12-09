@@ -1,5 +1,10 @@
-//! Turns a metrics [`Snapshot`] into a styled single-line layout that mirrors
-//! the Steam performance overlay. Pure logic, no Win32, fully unit-testable.
+//! Turns a metrics [`Snapshot`] into the overlay content: a list of groups
+//! (`FPS 143 ↓121 ↑165`, `CPU 27% 62℃`, ...) that mirrors the Steam
+//! performance overlay. Pure logic, no Win32, fully unit-testable.
+//!
+//! The content carries no spacing: the renderer places labels, fields and
+//! separators on one spacing scale, so every mode, layout and size keeps the
+//! same rhythm.
 //!
 //! Usage values (CPU %, GPU %, VRAM, RAM) belong to the focused app, or to
 //! the whole PC when `system_wide` is set; hardware values (clocks,
@@ -11,33 +16,42 @@ use crate::metrics::Snapshot;
 /// Semantic color; the renderer maps it to an actual color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Numbers and units.
+    /// Main numbers.
     Value,
-    /// Secondary text, e.g. "admin" when FPS is unavailable.
+    /// Supporting numbers next to a main one (`↓121 ↑165`).
+    Secondary,
+    /// Explanations instead of a number, e.g. "admin" when FPS is unavailable.
     Dim,
-    /// "FPS" label.
+    /// "FPS" and "1% LOW" labels.
     FpsLabel,
-    /// The large number of the FPS-only mode.
+    /// The number of the FPS-only mode.
     FpsValue,
     Cpu,
     Gpu,
     Ram,
 }
 
+/// Bold colored group name ("FPS", "CPU", ...).
 #[derive(Debug, Clone, PartialEq)]
-pub enum Item {
-    Text {
-        text: String,
-        tone: Tone,
-        /// Labels ("FPS", "CPU", ...) are bold.
-        bold: bool,
-        /// Units ("GHz", "GB", "℃") are small and raised.
-        small: bool,
-    },
-    /// Thin vertical bar between groups.
-    Separator,
+pub struct Label {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Field {
+    /// A number, optionally followed by a small raised unit ("4.18" "GHz").
+    Value { text: String, unit: Option<&'static str>, tone: Tone },
     /// Frame-rate graph of recent frames.
     Graph(Graph),
+}
+
+/// One metric group: an optional label and its fields. Horizontally, groups
+/// are split by thin bars; vertically, each group gets its own row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub label: Option<Label>,
+    pub fields: Vec<Field>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -56,21 +70,21 @@ impl Graph {
     }
 }
 
-pub type Line = Vec<Item>;
+pub type Line = Vec<Group>;
 
 const MISSING: &str = "–";
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-fn label(text: &str, tone: Tone) -> Item {
-    Item::Text { text: text.to_owned(), tone, bold: true, small: false }
+fn group(label: &str, tone: Tone, fields: Vec<Field>) -> Group {
+    Group { label: Some(Label { text: label.to_owned(), tone }), fields }
 }
 
-fn value(text: impl Into<String>) -> Item {
-    Item::Text { text: text.into(), tone: Tone::Value, bold: false, small: false }
+fn value(text: impl Into<String>) -> Field {
+    Field::Value { text: text.into(), unit: None, tone: Tone::Value }
 }
 
-fn unit(text: &str) -> Item {
-    Item::Text { text: text.to_owned(), tone: Tone::Value, bold: false, small: true }
+fn with_unit(text: impl Into<String>, unit: &'static str) -> Field {
+    Field::Value { text: text.into(), unit: Some(unit), tone: Tone::Value }
 }
 
 fn int(v: Option<f32>) -> String {
@@ -90,115 +104,110 @@ fn gigabytes(used: Option<u64>, total: Option<u64>) -> String {
     }
 }
 
-/// Builds the overlay line for the configured mode. Empty for [`Mode::Off`].
+/// Builds the overlay content for the configured mode. Empty for [`Mode::Off`].
 pub fn build(s: &Snapshot, config: &Config) -> Line {
     let all = config.system_wide;
-    let sep = || vec![Item::Separator];
     match config.mode {
         Mode::Off => Vec::new(),
-        Mode::Fps => fps_only(s),
-        Mode::Graph => [fps(s), vec![Item::Separator], graph(s)].concat(),
+        Mode::Fps => vec![fps_only(s)],
+        Mode::Graph => vec![fps(s), graph(s)],
         Mode::Benchmark => benchmark(s),
-        Mode::Hardware => [cpu(s, all, true), sep(), gpu(s, all, true), sep(), ram(s, all)].concat(),
-        Mode::Compact => {
-            [fps(s), vec![Item::Separator], cpu(s, all, false), vec![Item::Separator], gpu(s, all, false)].concat()
+        Mode::Compact => vec![fps(s), cpu(s, all, false), gpu(s, all, false)],
+        Mode::Hardware => vec![cpu(s, all, true), gpu(s, all, true), ram(s, all)],
+        Mode::Full => {
+            let mut line = vec![fps(s)];
+            line.extend(one_percent_low(s));
+            line.extend([graph(s), cpu(s, all, true), gpu(s, all, true), ram(s, all)]);
+            line
         }
-        Mode::Full => [
-            fps(s),
-            one_percent_low(s),
-            vec![Item::Separator],
-            graph(s),
-            vec![Item::Separator],
-            cpu(s, all, true),
-            vec![Item::Separator],
-            gpu(s, all, true),
-            vec![Item::Separator],
-            ram(s, all),
+    }
+}
+
+/// FPS once a game presents frames; `None` while unavailable or idle.
+fn running_fps(s: &Snapshot) -> Option<&crate::metrics::FpsSample> {
+    s.fps.as_ref().filter(|f| s.fps_available && f.fps > 0.0)
+}
+
+fn fps_only(s: &Snapshot) -> Group {
+    let (text, tone) = if s.fps_available {
+        (int(s.fps.as_ref().map(|f| f.fps)), Tone::FpsValue)
+    } else {
+        ("admin".to_owned(), Tone::Dim)
+    };
+    Group { label: None, fields: vec![Field::Value { text, unit: None, tone }] }
+}
+
+fn fps(s: &Snapshot) -> Group {
+    let fields = if !s.fps_available {
+        vec![Field::Value { text: "admin".into(), unit: None, tone: Tone::Dim }]
+    } else if let Some(f) = running_fps(s) {
+        let secondary = |text: String| Field::Value { text, unit: None, tone: Tone::Secondary };
+        vec![
+            value(int(Some(f.fps))),
+            secondary(format!("↓{}", int(Some(f.low)))),
+            secondary(format!("↑{}", int(Some(f.high)))),
         ]
-        .concat(),
-    }
+    } else if s.fps.is_some() {
+        vec![value("0")]
+    } else {
+        vec![value(MISSING)]
+    };
+    group("FPS", Tone::FpsLabel, fields)
 }
 
-fn fps_only(s: &Snapshot) -> Line {
-    let text = if s.fps_available { int(s.fps.as_ref().map(|f| f.fps)) } else { "admin".to_owned() };
-    vec![Item::Text { text, tone: Tone::FpsValue, bold: false, small: false }]
-}
-
-fn fps(s: &Snapshot) -> Line {
-    let mut line = vec![label("FPS", Tone::FpsLabel)];
-    if !s.fps_available {
-        line.push(Item::Text { text: " admin".into(), tone: Tone::Dim, bold: false, small: false });
-        return line;
-    }
-    match s.fps.as_ref() {
-        Some(f) if f.fps > 0.0 => {
-            line.push(value(format!(" {}  ↓{} ↑{}", int(Some(f.fps)), int(Some(f.low)), int(Some(f.high)))));
-        }
-        Some(_) => line.push(value(" 0")),
-        None => line.push(value(format!(" {MISSING}"))),
-    }
-    line
-}
-
-/// `FPS 143  ↓121 ↑165 | 1% LOW 98 | 6.99ms | graph`.
+/// `FPS 143 ↓121 ↑165 | 1% LOW 98 | 6.99ms | graph`.
 fn benchmark(s: &Snapshot) -> Line {
-    let mut line = fps(s);
-    let Some(f) = s.fps.as_ref().filter(|f| s.fps_available && f.fps > 0.0) else { return line };
-    line.extend([Item::Separator, label("1% LOW", Tone::FpsLabel), value(format!(" {}", int(f.one_percent_low)))]);
-    line.extend([Item::Separator, value(format!("{:.2}", f.frame_time_ms)), unit("ms")]);
-    line.push(Item::Separator);
-    line.extend(graph(s));
+    let Some(f) = running_fps(s) else { return vec![fps(s)] };
+    let frame_time = Group { label: None, fields: vec![with_unit(format!("{:.2}", f.frame_time_ms), "ms")] };
+    let mut line = vec![fps(s)];
+    line.extend(one_percent_low(s));
+    line.extend([frame_time, graph(s)]);
     line
 }
 
-/// `1% LOW 38`, empty while FPS is unavailable.
-fn one_percent_low(s: &Snapshot) -> Line {
-    match s.fps.as_ref() {
-        Some(f) if s.fps_available && f.fps > 0.0 => {
-            vec![value("  "), unit("1% LOW"), value(format!(" {}", int(f.one_percent_low)))]
-        }
-        _ => Vec::new(),
-    }
+/// `1% LOW 98`, absent while FPS is unavailable.
+fn one_percent_low(s: &Snapshot) -> Option<Group> {
+    running_fps(s).map(|f| group("1% LOW", Tone::FpsLabel, vec![value(int(f.one_percent_low))]))
 }
 
-fn graph(s: &Snapshot) -> Line {
+fn graph(s: &Snapshot) -> Group {
     let points = s.fps.as_ref().map(|f| f.frame_fps.clone()).unwrap_or_default();
-    vec![Item::Graph(Graph { points })]
+    Group { label: None, fields: vec![Field::Graph(Graph { points })] }
 }
 
 /// Always shown (as `–℃` when unknown) so a missing sensor is visible.
-fn temperature(line: &mut Line, celsius: Option<f32>) {
-    line.extend([value(format!("  {}", int(celsius))), unit("℃")]);
+fn temperature(celsius: Option<f32>) -> Field {
+    with_unit(int(celsius), "℃")
 }
 
-fn cpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Line {
+fn cpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Group {
     let usage = if system_wide { s.cpu.total_percent } else { s.process.as_ref().and_then(|p| p.cpu_percent) };
-    let mut line = vec![label("CPU", Tone::Cpu), value(format!(" {}", percent(usage)))];
+    let mut fields = vec![value(percent(usage))];
     if detailed && let Some(clock) = s.cpu.clock_ghz {
         let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
-        line.extend([value(format!("  {clock:.2}{max}")), unit("GHz")]);
+        fields.push(with_unit(format!("{clock:.2}{max}"), "GHz"));
     }
-    temperature(&mut line, s.cpu_temperature_c);
-    line
+    fields.push(temperature(s.cpu_temperature_c));
+    group("CPU", Tone::Cpu, fields)
 }
 
-fn gpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Line {
+fn gpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Group {
     let (usage, vram) =
         if system_wide { (s.gpu.total_percent, s.gpu.vram_used) } else { (s.gpu.process_percent, s.gpu.process_vram) };
-    let mut line = vec![label("GPU", Tone::Gpu), value(format!(" {}", percent(usage)))];
+    let mut fields = vec![value(percent(usage))];
     if detailed && let Some(clock) = s.gpu.clock_ghz {
-        line.extend([value(format!("  {clock:.2}")), unit("GHz")]);
+        fields.push(with_unit(format!("{clock:.2}"), "GHz"));
     }
-    temperature(&mut line, s.gpu.temperature_c);
+    fields.push(temperature(s.gpu.temperature_c));
     if detailed {
-        line.extend([value(format!("  {}", gigabytes(vram, s.gpu.vram_total))), unit("GB")]);
+        fields.push(with_unit(gigabytes(vram, s.gpu.vram_total), "GB"));
     }
-    line
+    group("GPU", Tone::Gpu, fields)
 }
 
-fn ram(s: &Snapshot, system_wide: bool) -> Line {
+fn ram(s: &Snapshot, system_wide: bool) -> Group {
     let used = if system_wide { s.ram.map(|r| r.0) } else { s.process.as_ref().and_then(|p| p.ram_bytes) };
-    vec![label("RAM", Tone::Ram), value(format!(" {}", gigabytes(used, s.ram.map(|r| r.1)))), unit("GB")]
+    group("RAM", Tone::Ram, vec![with_unit(gigabytes(used, s.ram.map(|r| r.1)), "GB")])
 }
 
 #[cfg(test)]
@@ -208,14 +217,17 @@ mod tests {
 
     const GB: u64 = 1024 * 1024 * 1024;
 
+    fn group_text(group: &Group) -> String {
+        let label = group.label.iter().map(|l| l.text.clone());
+        let fields = group.fields.iter().map(|field| match field {
+            Field::Value { text, unit, .. } => format!("{text}{}", unit.unwrap_or_default()),
+            Field::Graph(_) => "[graph]".into(),
+        });
+        label.chain(fields).collect::<Vec<_>>().join(" ")
+    }
+
     fn text(line: &Line) -> String {
-        line.iter()
-            .map(|item| match item {
-                Item::Text { text, .. } => text.clone(),
-                Item::Separator => " | ".into(),
-                Item::Graph(_) => "[graph]".into(),
-            })
-            .collect()
+        line.iter().map(group_text).collect::<Vec<_>>().join(" | ")
     }
 
     /// Builds `mode` for the focused app.
@@ -268,25 +280,25 @@ mod tests {
 
     #[test]
     fn graph_mode() {
-        assert_eq!(app(&sample(), Mode::Graph), "FPS 57  ↓44 ↑69 | [graph]");
+        assert_eq!(app(&sample(), Mode::Graph), "FPS 57 ↓44 ↑69 | [graph]");
     }
 
     #[test]
     fn compact_mode() {
-        assert_eq!(app(&sample(), Mode::Compact), "FPS 57  ↓44 ↑69 | CPU 27%  62℃ | GPU 58%  57℃");
+        assert_eq!(app(&sample(), Mode::Compact), "FPS 57 ↓44 ↑69 | CPU 27% 62℃ | GPU 58% 57℃");
     }
 
     #[test]
     fn full_mode() {
         assert_eq!(
             app(&sample(), Mode::Full),
-            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "FPS 57 ↓44 ↑69 | 1% LOW 38 | [graph] | CPU 27% 4.18/↑4.30GHz 62℃ | GPU 58% 2.61GHz 57℃ 14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
     #[test]
     fn benchmark_mode() {
-        assert_eq!(app(&sample(), Mode::Benchmark), "FPS 57  ↓44 ↑69 | 1% LOW 38 | 17.50ms | [graph]");
+        assert_eq!(app(&sample(), Mode::Benchmark), "FPS 57 ↓44 ↑69 | 1% LOW 38 | 17.50ms | [graph]");
         let s = Snapshot { fps_available: false, ..sample() };
         assert_eq!(app(&s, Mode::Benchmark), "FPS admin");
     }
@@ -295,7 +307,7 @@ mod tests {
     fn hardware_mode() {
         assert_eq!(
             app(&sample(), Mode::Hardware),
-            "CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "CPU 27% 4.18/↑4.30GHz 62℃ | GPU 58% 2.61GHz 57℃ 14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
@@ -304,7 +316,7 @@ mod tests {
         let config = Config { mode: Mode::Full, system_wide: true, ..Default::default() };
         assert_eq!(
             text(&build(&sample(), &config)),
-            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  2.61GHz  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
+            "FPS 57 ↓44 ↑69 | 1% LOW 38 | [graph] | CPU 41% 4.18/↑4.30GHz 62℃ | GPU 73% 2.61GHz 57℃ 15.0/16.0GB | RAM 14.0/32.0GB"
         );
     }
 
@@ -317,15 +329,22 @@ mod tests {
             ..sample()
         };
         // Unknown clocks are omitted; unknown temperatures stay visible.
-        assert_eq!(text(&cpu(&s, false, true)), "CPU 27%  –℃");
-        assert_eq!(text(&gpu(&s, false, false)), "GPU 58%  –℃");
+        assert_eq!(group_text(&cpu(&s, false, true)), "CPU 27% –℃");
+        assert_eq!(group_text(&gpu(&s, false, false)), "GPU 58% –℃");
     }
 
     #[test]
     fn missing_admin_is_explained() {
         let s = Snapshot { fps_available: false, ..sample() };
         assert_eq!(app(&s, Mode::Fps), "admin");
-        assert_eq!(text(&fps(&s)), "FPS admin");
+        assert_eq!(group_text(&fps(&s)), "FPS admin");
+        assert_eq!(app(&s, Mode::Full).split(" | ").nth(1), Some("[graph]"));
+    }
+
+    #[test]
+    fn secondary_values_are_toned_down() {
+        let Field::Value { tone, .. } = &fps(&sample()).fields[1] else { panic!("expected a value") };
+        assert_eq!(*tone, Tone::Secondary);
     }
 
     #[test]

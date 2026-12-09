@@ -17,6 +17,14 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::{PCWSTR, w};
 
 fn main() {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("LARP_HUD_PREVIEW") {
+        match overlay::preview::run(std::path::Path::new(&dir)) {
+            Ok(count) => println!("wrote {count} previews"),
+            Err(error) => eprintln!("preview failed: {error}"),
+        }
+        return;
+    }
     let restarted = std::env::args().any(|a| a == win::RESTARTED_FLAG);
     let from_task = std::env::args().any(|a| a == win::FROM_TASK_FLAG);
     // "Always run as administrator" (a setup option): hand over to the elevated

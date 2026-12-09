@@ -120,8 +120,9 @@ src/
 ├── tray.rs            Notification-area icon (Shell_NotifyIconW)
 ├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
 ├── overlay/
-│   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer, frame graph
-│   ├── layout.rs      Snapshot -> Steam-style groups of items (pure, unit-tested)
+│   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer, placement, frame graph
+│   ├── layout.rs      Snapshot -> groups of label + values (pure, unit-tested)
+│   ├── preview.rs     Debug-only: renders every mode / layout / size to BMP files
 │   └── monitors.rs    Display enumeration for pinning the overlay to a monitor
 └── metrics/
     ├── mod.rs         Snapshot type + sampler thread
@@ -176,13 +177,30 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 
 ### Visual design
 
-The overlay copies the Steam performance overlay 1:1: one line on a black
-bar (opacity configurable), square corners, flush against the screen corner
+The overlay follows the Steam performance overlay: one line on a black bar
+(opacity configurable), square corners, flush against the screen corner
 with no margin, bold colored labels (FPS white, CPU yellow, GPU green, RAM
-purple), regular light-grey values, small raised units, thin grey separators
-and a green frame graph with min/max labels. Keep it that way; visual changes
-need a screenshot in the PR. The optional vertical layout stacks the same
-groups one per row instead of separating them with bars.
+purple), light-grey values with supporting numbers (`↓121 ↑165`, graph
+min/max) in a dimmer grey, small raised units, thin grey separators and a
+green frame graph (line over a faint filled area, slow frames in red).
+
+Harmony rules, all in `src/overlay/mod.rs`:
+
+- `layout.rs` emits content only (groups of a label and fields, no spaces);
+  the renderer owns all spacing.
+- Every distance comes from one scale in ems (`PADDING_X`, `LABEL_GAP`,
+  `FIELD_GAP`, `SEPARATOR_GAP`, ...), so each size is the same design,
+  only bigger. Change the scale, not single positions.
+- Rows are aligned on the digits' ink (cap height to baseline, read from
+  the font), not on the line box, so numbers sit optically centered;
+  graphs and separators span the ink plus `OVERHANG`, the same height.
+- The vertical layout puts each group on its own row and lines the values
+  up in one column after the labels; a label much wider than the others
+  (`1% LOW`) pushes only its own row.
+
+Size: `font_size` (tray "Size": Small 12, Normal 14, Large 18, Extra large
+24, Huge 32), multiplied by the monitor's Windows display scaling.
+Check visual changes with the preview below before committing.
 
 There are no keyboard shortcuts. A left click on the tray icon toggles the
 overlay between Off and the last visible mode (`last_mode`, which is never
@@ -274,6 +292,13 @@ only; the code is compiled out of release builds):
 
 ```powershell
 $env:LARP_HUD_DEMO = "1"; cargo run
+```
+
+Render every mode, layout and size (at 100% and 150% scaling) with sample
+data into BMP files, without showing a window:
+
+```powershell
+$env:LARP_HUD_PREVIEW = "$env:TEMP\larp-hud-preview"; cargo run
 ```
 
 Manual checks before a release:

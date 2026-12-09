@@ -12,8 +12,9 @@ VRAM and temperatures for the window in focus, and lives in the system tray.
 ## Usage
 
 Run `larp-hud.exe`. **Left-click** the tray icon to show / hide the overlay,
-**right-click** for settings (mode, layout, monitor, corner, opacity,
-whole-PC usage, start with Windows).
+**right-click** for settings (mode, layout, size, monitor, corner, opacity,
+whole-PC usage, start with Windows). Use **Size** to make the text bigger on
+a 4K monitor or when you sit far from the screen.
 
 | Mode | Shows |
 | --- | --- |
