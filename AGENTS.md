@@ -74,7 +74,7 @@ src/
     ├── mod.rs         Snapshot type + sampler thread
     ├── pdh.rs         RAII wrapper over performance counters
     ├── process.rs     Foreground pid, per-process CPU / RAM
-    ├── system.rs      Busiest core, CPU clocks, system RAM
+    ├── system.rs      CPU clocks, system RAM
     ├── gpu.rs         GPU utilization + VRAM (PDH), capacity (DXGI), temperature (D3DKMT)
     ├── sensors.rs     CPU temperature from HWiNFO shared memory
     ├── fps.rs         FPS / frame time / per-frame history via ETW present events
@@ -105,7 +105,6 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | FPS, frame time, min/max | ETW: Microsoft-Windows-DXGI (ids 42, 55) and Microsoft-Windows-D3D9 (id 1) per process; fallback Microsoft-Windows-DxgKrnl `Present_Info` (id 184, keyword `Present`) for OpenGL, Vulkan and other APIs | Requires admin or "Performance Log Users". Runtime and kernel events are never mixed for one process. |
 | Frame graph | Same ETW events | Instantaneous FPS per frame; red = below 70% of the median. |
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
-| Busiest core `↑%` | PDH `Processor Information(*)\% Processor Utility` | Relative to base clock, exceeds 100% while boosting. |
 | CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
 | CPU temperature | HWiNFO shared memory | Only while HWiNFO runs with "Shared Memory Support". Omitted otherwise. |
 | App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |

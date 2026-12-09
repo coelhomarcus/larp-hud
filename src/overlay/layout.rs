@@ -2,8 +2,7 @@
 //! the Steam performance overlay. Pure logic, no Win32, fully unit-testable.
 //!
 //! Per-application values (CPU %, GPU %, VRAM, RAM) belong to the focused
-//! app; hardware values (busiest core, clocks, temperatures, totals) are
-//! system-wide.
+//! app; hardware values (clocks, temperatures, totals) are system-wide.
 
 use crate::config::Mode;
 use crate::metrics::Snapshot;
@@ -146,11 +145,7 @@ fn temperature(line: &mut Line, celsius: Option<f32>) {
 
 fn cpu(s: &Snapshot, detailed: bool) -> Line {
     let app = s.process.as_ref().and_then(|p| p.cpu_percent);
-    let mut text = format!(" {}", percent(app));
-    if let Some(core) = s.cpu.busiest_core_percent {
-        text.push_str(&format!("/↑{}", percent(Some(core))));
-    }
-    let mut line = vec![label("CPU", Tone::Cpu), value(text)];
+    let mut line = vec![label("CPU", Tone::Cpu), value(format!(" {}", percent(app)))];
     if detailed {
         if let Some(clock) = s.cpu.clock_ghz {
             let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
@@ -207,7 +202,7 @@ mod tests {
                 frame_fps: vec![60.0, 30.0, 190.0],
             }),
             fps_available: true,
-            cpu: CpuSample { busiest_core_percent: Some(119.2), clock_ghz: Some(4.18), max_clock_ghz: Some(4.3) },
+            cpu: CpuSample { clock_ghz: Some(4.18), max_clock_ghz: Some(4.3) },
             cpu_temperature_c: Some(62.4),
             gpu: GpuSample {
                 process_percent: Some(58.0),
@@ -237,14 +232,14 @@ mod tests {
 
     #[test]
     fn compact_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Compact)), "FPS 57  ↓44 ↑69 | CPU 27%/↑119% | GPU 58%");
+        assert_eq!(text(&build(&sample(), Mode::Compact)), "FPS 57  ↓44 ↑69 | CPU 27% | GPU 58%");
     }
 
     #[test]
     fn full_mode() {
         assert_eq!(
             text(&build(&sample(), Mode::Full)),
-            "FPS 57  ↓44 ↑69 | [graph] | CPU 27%/↑119%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "FPS 57  ↓44 ↑69 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
