@@ -105,6 +105,9 @@ pub const OPACITY_PRESETS: [f32; 6] = [1.0, 0.9, 0.75, 0.5, 0.25, 0.0];
 #[serde(default)]
 pub struct Config {
     pub mode: Mode,
+    /// Last visible mode, restored when the overlay is toggled back on.
+    /// Never `Off`.
+    pub last_mode: Mode,
     pub corner: Corner,
     pub orientation: Orientation,
     /// Font size in DIPs at 100% scaling.
@@ -127,6 +130,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: Mode::default(),
+            last_mode: Mode::default(),
             corner: Corner::default(),
             orientation: Orientation::default(),
             font_size: 14.0,
@@ -159,7 +163,30 @@ impl Config {
         let _ = std::fs::write(path, text);
     }
 
+    /// Switches to `mode`, remembering it if it shows something.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        if mode != Mode::Off {
+            self.last_mode = mode;
+        }
+    }
+
+    /// Hides the overlay, or shows it again in the last visible mode.
+    pub fn toggle(&mut self) {
+        if self.mode == Mode::Off {
+            self.set_mode(self.last_mode);
+        } else {
+            self.mode = Mode::Off;
+        }
+    }
+
     fn sanitized(mut self) -> Self {
+        // An `Off` last mode (hand-edited file) would make toggling do nothing.
+        if self.mode != Mode::Off {
+            self.last_mode = self.mode;
+        } else if self.last_mode == Mode::Off {
+            self.last_mode = Mode::default();
+        }
         self.font_size = self.font_size.clamp(8.0, 48.0);
         self.background_opacity = self.background_opacity.clamp(0.0, 1.0);
         self.update_interval_ms = self.update_interval_ms.clamp(250, 5000);
@@ -182,6 +209,40 @@ mod tests {
     fn out_of_range_values_are_clamped() {
         let cfg = toml::from_str::<Config>("update_interval_ms = 1").unwrap().sanitized();
         assert_eq!(cfg.update_interval_ms, 250);
+    }
+
+    #[test]
+    fn toggle_restores_the_last_mode() {
+        let mut cfg = Config::default();
+        cfg.set_mode(Mode::Full);
+        cfg.toggle();
+        assert_eq!(cfg.mode, Mode::Off);
+        cfg.toggle();
+        assert_eq!(cfg.mode, Mode::Full);
+    }
+
+    #[test]
+    fn choosing_off_keeps_the_last_visible_mode() {
+        let mut cfg = Config::default();
+        cfg.set_mode(Mode::Hardware);
+        cfg.set_mode(Mode::Off);
+        cfg.toggle();
+        assert_eq!(cfg.mode, Mode::Hardware);
+    }
+
+    #[test]
+    fn off_last_mode_falls_back_to_default() {
+        let cfg = toml::from_str::<Config>("mode = 'off'\nlast_mode = 'off'").unwrap().sanitized();
+        assert_eq!(cfg.last_mode, Mode::default());
+        let mut cfg = cfg;
+        cfg.toggle();
+        assert_eq!(cfg.mode, Mode::Compact);
+    }
+
+    #[test]
+    fn visible_mode_in_file_becomes_the_last_mode() {
+        let cfg = toml::from_str::<Config>("mode = 'graph'\nlast_mode = 'full'").unwrap().sanitized();
+        assert_eq!(cfg.last_mode, Mode::Graph);
     }
 
     #[test]

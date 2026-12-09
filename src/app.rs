@@ -148,7 +148,7 @@ pub fn run() -> Result<()> {
 
 fn tooltip(mode: Mode, app: Option<&str>) -> String {
     let app = app.map(|a| format!("\n{a}")).unwrap_or_default();
-    format!("larp-hud · {}{app}", mode.label())
+    format!("larp-hud · {}{app}\nClick to show / hide, right-click for settings", mode.label())
 }
 
 /// Runs `f` on the app state; skipped if the state is busy (re-entrant message).
@@ -162,8 +162,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(App::on_snapshot);
         }
         WM_TRAY => match lparam.0 as u32 {
-            // Either button opens the menu; there are no shortcuts that change settings.
-            WM_LBUTTONUP | WM_RBUTTONUP => show_menu(hwnd),
+            // Left click shows / hides the overlay; right click opens the menu.
+            WM_LBUTTONUP => {
+                with_app(App::toggle);
+            }
+            WM_RBUTTONUP => show_menu(hwnd),
             _ => {}
         },
         WM_DESTROY => {
@@ -208,7 +211,16 @@ impl App {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        self.config.mode = mode;
+        self.config.set_mode(mode);
+        self.apply_mode();
+    }
+
+    fn toggle(&mut self) {
+        self.config.toggle();
+        self.apply_mode();
+    }
+
+    fn apply_mode(&mut self) {
         self.config.save();
         self.refresh_tooltip();
         self.redraw();

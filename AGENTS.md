@@ -129,8 +129,9 @@ and a green frame graph with min/max labels. Keep it that way; visual changes
 need a screenshot in the PR. The optional vertical layout stacks the same
 groups one per row instead of separating them with bars.
 
-There are no keyboard shortcuts; everything is set from the tray menu
-(left or right click). Modes: Off, FPS only, FPS + graph, Benchmark
+There are no keyboard shortcuts. A left click on the tray icon toggles the
+overlay between Off and the last visible mode (`last_mode`, which is never
+Off); a right click opens the menu with every setting. Modes: Off, FPS only, FPS + graph, Benchmark
 (FPS, 1% low, frame time, graph), Compact (FPS, CPU usage and
 temperature, GPU usage and temperature), Temperatures, Hardware (CPU,
 GPU and RAM in detail, no FPS) and Full (everything).
@@ -216,7 +217,8 @@ Manual checks before a release:
 
 - Launch the release `.exe` from a folder with no other files: tray icon
   appears, overlay shows over the focused window.
-- Left and right click on the tray icon open the menu; every mode works.
+- Left click on the tray icon hides the overlay and a second one restores
+  the previous mode; right click opens the menu; every mode works.
 - Switching focus updates the app name; the overlay follows the focused
   window to another monitor; pinning a monitor in the tray keeps it there.
 - Without admin: FPS shows "admin" and the tray offers a restart; with admin,
