@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::config::{Config, Corner, Mode};
+use crate::config::{Config, Corner, Mode, OPACITY_PRESETS};
 use crate::metrics::{SamplerThread, Snapshot};
 use crate::overlay::{Overlay, layout};
 use crate::tray::{Tray, WM_TRAY};
@@ -34,6 +34,7 @@ const CMD_HIDE_FROM_CAPTURE: usize = 300;
 const CMD_AUTOSTART: usize = 301;
 const CMD_RESTART_ADMIN: usize = 302;
 const CMD_EXIT: usize = 399;
+const CMD_OPACITY_BASE: usize = 400;
 
 /// MFT_RADIOCHECK is typed as a menu *type*; AppendMenuW takes it as a flag.
 const RADIO: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
@@ -51,6 +52,8 @@ struct App {
     sampler: SamplerThread,
     latest: Arc<Mutex<Option<Snapshot>>>,
     snapshot: Snapshot,
+    /// Name of the focused app shown in the tray tooltip.
+    tracked: Option<String>,
     taskbar_created: u32,
 }
 
@@ -94,7 +97,7 @@ pub fn run() -> Result<()> {
         let config = Config::load();
         let overlay = Overlay::new(instance)?;
         overlay.set_hidden_from_capture(config.hide_from_capture);
-        let tray = Tray::new(hwnd, instance, &tooltip(config.mode));
+        let tray = Tray::new(hwnd, instance, &tooltip(config.mode, None));
 
         let latest: Arc<Mutex<Option<Snapshot>>> = Arc::default();
         let sampler = {
@@ -118,6 +121,7 @@ pub fn run() -> Result<()> {
                 sampler,
                 latest,
                 snapshot: Snapshot::default(),
+                tracked: None,
                 taskbar_created,
             })
         });
@@ -134,8 +138,9 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn tooltip(mode: Mode) -> String {
-    format!("larp-hud · {}\n{HOTKEY_LABEL} to switch mode", mode.label())
+fn tooltip(mode: Mode, app: Option<&str>) -> String {
+    let app = app.map(|a| format!("\n{a}")).unwrap_or_default();
+    format!("larp-hud · {}{app}\n{HOTKEY_LABEL} to switch mode", mode.label())
 }
 
 /// Runs `f` on the app state; skipped if the state is busy (re-entrant message).
@@ -177,12 +182,21 @@ impl App {
     fn on_snapshot(&mut self) {
         let Some(snapshot) = self.latest.lock().ok().and_then(|mut s| s.take()) else { return };
         self.snapshot = snapshot;
+        let name = self.snapshot.process.as_ref().map(|p| p.name.clone());
+        if name != self.tracked {
+            self.tracked = name;
+            self.refresh_tooltip();
+        }
         self.redraw();
     }
 
+    fn refresh_tooltip(&mut self) {
+        self.tray.set_tooltip(&tooltip(self.config.mode, self.tracked.as_deref()));
+    }
+
     fn redraw(&mut self) {
-        let lines = layout::build(&self.snapshot, self.config.mode);
-        if self.overlay.show(&lines, &self.config, self.snapshot.foreground_hwnd).is_err() {
+        let line = layout::build(&self.snapshot, self.config.mode);
+        if self.overlay.show(&line, &self.config, self.snapshot.foreground_hwnd).is_err() {
             self.overlay.hide();
         }
     }
@@ -190,7 +204,7 @@ impl App {
     fn set_mode(&mut self, mode: Mode) {
         self.config.mode = mode;
         self.config.save();
-        self.tray.set_tooltip(&tooltip(mode));
+        self.refresh_tooltip();
         self.redraw();
     }
 
@@ -201,6 +215,11 @@ impl App {
             }
             c if (CMD_CORNER_BASE..CMD_CORNER_BASE + Corner::ALL.len()).contains(&c) => {
                 self.config.corner = Corner::ALL[c - CMD_CORNER_BASE];
+                self.config.save();
+                self.redraw();
+            }
+            c if (CMD_OPACITY_BASE..CMD_OPACITY_BASE + OPACITY_PRESETS.len()).contains(&c) => {
+                self.config.background_opacity = OPACITY_PRESETS[c - CMD_OPACITY_BASE];
                 self.config.save();
                 self.redraw();
             }
@@ -243,11 +262,20 @@ impl App {
                 append(corners, MF_STRING | RADIO | checked, CMD_CORNER_BASE + i, corner.label());
             }
 
+            let opacities = CreatePopupMenu().ok()?;
+            for (i, opacity) in OPACITY_PRESETS.iter().enumerate() {
+                let selected = (opacity - self.config.background_opacity).abs() < 0.005;
+                let checked = if selected { MF_CHECKED } else { Default::default() };
+                let label = format!("{:.0}%", opacity * 100.0);
+                append(opacities, MF_STRING | RADIO | checked, CMD_OPACITY_BASE + i, &label);
+            }
+
             let title = format!("larp-hud {}", env!("CARGO_PKG_VERSION"));
             append(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &title);
             append(menu, MF_SEPARATOR, 0, "");
             append(menu, MF_POPUP, modes.0 as usize, &format!("Mode\t{HOTKEY_LABEL}"));
             append(menu, MF_POPUP, corners.0 as usize, "Position");
+            append(menu, MF_POPUP, opacities.0 as usize, "Background opacity");
             append(menu, MF_SEPARATOR, 0, "");
             let check = |on: bool| if on { MF_CHECKED } else { Default::default() };
             append(

@@ -55,7 +55,6 @@ impl Drop for LimitedHandle {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProcessSample {
-    pub pid: u32,
     pub name: String,
     /// Share of total machine CPU time, 0-100. `None` on the first sample.
     pub cpu_percent: Option<f32>,
@@ -89,7 +88,7 @@ impl ProcessSampler {
         let Some(handle) = handle else {
             // Protected or already exited: keep the name if we knew it, report no data.
             let name = self.current.as_ref().filter(|t| t.pid == pid).map(|t| t.name.clone());
-            return name.map(|name| ProcessSample { pid, name, ..Default::default() });
+            return name.map(|name| ProcessSample { name, ..Default::default() });
         };
 
         let (creation, cpu_time) = process_times(&handle)?;
@@ -99,7 +98,7 @@ impl ProcessSampler {
         if !same_process {
             let name = image_name(&handle).unwrap_or_else(|| format!("pid {pid}"));
             self.current = Some(Tracked { pid, creation, name, last_cpu_time: cpu_time, last_instant: now });
-            return Some(ProcessSample { pid, name: self.name(), cpu_percent: None, ram_bytes: working_set(&handle) });
+            return Some(ProcessSample { name: self.name(), cpu_percent: None, ram_bytes: working_set(&handle) });
         }
 
         let tracked = self.current.as_mut()?;
@@ -111,7 +110,7 @@ impl ProcessSampler {
         let cpu_percent = (elapsed_100ns > 0.0)
             .then(|| (used_100ns / elapsed_100ns / f64::from(self.logical_cpus) * 100.0).clamp(0.0, 100.0) as f32);
 
-        Some(ProcessSample { pid, name: self.name(), cpu_percent, ram_bytes: working_set(&handle) })
+        Some(ProcessSample { name: self.name(), cpu_percent, ram_bytes: working_set(&handle) })
     }
 
     fn name(&self) -> String {

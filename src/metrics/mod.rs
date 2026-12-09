@@ -1,9 +1,13 @@
 //! Metric collection. Everything here runs on a dedicated sampler thread so a
 //! slow counter query never stalls the UI thread.
 
+#[cfg(debug_assertions)]
+mod demo;
 mod fps;
 mod gpu;
+mod pdh;
 mod process;
+mod sensors;
 mod system;
 
 use std::sync::Arc;
@@ -14,6 +18,7 @@ use std::time::Duration;
 pub use fps::FpsSample;
 pub use gpu::GpuSample;
 pub use process::ProcessSample;
+pub use system::CpuSample;
 
 /// Everything the overlay needs for one refresh.
 #[derive(Debug, Clone, Default)]
@@ -26,7 +31,9 @@ pub struct Snapshot {
     /// False when ETW could not be started (usually: not running as admin).
     pub fps_available: bool,
     pub gpu: GpuSample,
-    pub cpu_percent: Option<f32>,
+    pub cpu: CpuSample,
+    /// CPU temperature in Celsius (only while HWiNFO shares its sensors).
+    pub cpu_temperature_c: Option<f32>,
     /// (used, total) physical memory in bytes.
     pub ram: Option<(u64, u64)>,
 }
@@ -71,12 +78,11 @@ fn run(stop: &AtomicBool, interval_ms: &AtomicU64, publish: impl Fn(Snapshot)) {
     let own_pid = std::process::id();
     let mut fps = fps::FpsTracker::start().ok();
     let mut gpu = gpu::GpuSampler::new();
-    let mut cpu = system::CpuSampler::default();
+    let mut cpu = system::CpuSampler::new();
     let mut proc_sampler = process::ProcessSampler::new();
     let mut target: Option<(u32, isize)> = None;
-
-    // Prime the delta-based counters so the first published sample has values.
-    let _ = cpu.sample();
+    #[cfg(debug_assertions)]
+    let (demo, mut tick) = (demo::enabled(), 0u32);
 
     while !stop.load(Ordering::Relaxed) {
         // Ignore our own windows (tray menu) and keep tracking the last real app.
@@ -85,15 +91,22 @@ fn run(stop: &AtomicBool, interval_ms: &AtomicU64, publish: impl Fn(Snapshot)) {
         }
         let pid = target.map(|(pid, _)| pid);
 
-        let snapshot = Snapshot {
+        #[cfg_attr(not(debug_assertions), expect(unused_mut))]
+        let mut snapshot = Snapshot {
             process: pid.and_then(|pid| proc_sampler.sample(pid)),
             foreground_hwnd: target.map_or(0, |(_, hwnd)| hwnd),
             fps: fps.as_mut().zip(pid).and_then(|(f, pid)| f.sample(pid)),
             fps_available: fps.is_some(),
-            gpu: gpu.as_mut().map(|g| g.sample(pid)).unwrap_or_default(),
-            cpu_percent: cpu.sample(),
+            gpu: gpu.sample(pid),
+            cpu: cpu.as_mut().map(|c| c.sample()).unwrap_or_default(),
+            cpu_temperature_c: sensors::cpu_temperature(),
             ram: system::memory(),
         };
+        #[cfg(debug_assertions)]
+        if demo {
+            tick = tick.wrapping_add(1);
+            demo::fill(&mut snapshot, tick);
+        }
         publish(snapshot);
 
         sleep_unless_stopped(stop, Duration::from_millis(interval_ms.load(Ordering::Relaxed)));

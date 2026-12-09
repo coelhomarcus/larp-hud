@@ -36,8 +36,10 @@ Allowed:
 
 - `OpenProcess` with **`PROCESS_QUERY_LIMITED_INFORMATION` only**, closed
   immediately after use (see `LimitedHandle` in `src/metrics/process.rs`).
-- Performance counters (PDH), `GetSystemTimes`, `GlobalMemoryStatusEx`, DXGI
-  adapter enumeration.
+- Performance counters (PDH), `GlobalMemoryStatusEx`, DXGI adapter
+  enumeration, `D3DKMTQueryAdapterInfo` (GPU temperature, as Task Manager).
+- Reading sensor data that another tool *publishes* for this purpose, such as
+  HWiNFO's shared memory (`Global\HWiNFO_SENS_SM2`), read-only.
 - **ETW** (Event Tracing for Windows) to observe present events for FPS.
 - A separate, click-through, top-most layered window for drawing.
 
@@ -50,6 +52,8 @@ Forbidden (never add, not even behind a flag):
   process's memory.
 - Keeping long-lived handles to the target process.
 - Kernel drivers, or loading third-party drivers (e.g. WinRing0) for sensors.
+  This is why CPU temperature depends on HWiNFO: Windows exposes no
+  user-mode API for it.
 - Simulated input or anything that interacts with the game window.
 
 If a feature cannot be built within these rules, it does not ship.
@@ -64,14 +68,17 @@ src/
 ├── tray.rs            Notification-area icon (Shell_NotifyIconW)
 ├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
 ├── overlay/
-│   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer
-│   └── layout.rs      Snapshot -> styled text lines (pure, unit-tested)
+│   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer, frame graph
+│   └── layout.rs      Snapshot -> one Steam-style line of items (pure, unit-tested)
 └── metrics/
     ├── mod.rs         Snapshot type + sampler thread
+    ├── pdh.rs         RAII wrapper over performance counters
     ├── process.rs     Foreground pid, per-process CPU / RAM
-    ├── system.rs      System CPU / RAM
-    ├── gpu.rs         GPU utilization + VRAM via PDH, VRAM capacity via DXGI
-    └── fps.rs         FPS / frame time via ETW present events
+    ├── system.rs      Busiest core, CPU clocks, system RAM
+    ├── gpu.rs         GPU utilization + VRAM (PDH), capacity (DXGI), temperature (D3DKMT)
+    ├── sensors.rs     CPU temperature from HWiNFO shared memory
+    ├── fps.rs         FPS / frame time / per-frame history via ETW present events
+    └── demo.rs        Debug-only synthetic data (LARP_HUD_DEMO=1)
 ```
 
 ### Threading model
@@ -96,12 +103,26 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | Metric | Source | Notes |
 | --- | --- | --- |
 | FPS, frame time, min/max | ETW: Microsoft-Windows-DXGI (ids 42, 55), Microsoft-Windows-D3D9 (id 1) | Requires admin or "Performance Log Users". Vulkan/OpenGL titles not yet covered. |
+| Frame graph | Same ETW events | Instantaneous FPS per frame; red = below 70% of the median. |
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
-| App RAM | `GetProcessMemoryInfo` working set | |
-| App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. |
-| System CPU | `GetSystemTimes` | |
-| System RAM | `GlobalMemoryStatusEx` | |
-| System GPU %, VRAM | PDH `GPU Engine`, `GPU Adapter Memory` + DXGI | Capacity sums hardware adapters. |
+| Busiest core `↑%` | PDH `Processor Information(*)\% Processor Utility` | Relative to base clock, exceeds 100% while boosting. |
+| CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
+| CPU temperature | HWiNFO shared memory | Only while HWiNFO runs with "Shared Memory Support". Omitted otherwise. |
+| App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |
+| GPU temperature | `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` | WDDM 2.5+ drivers, hottest adapter. |
+| App RAM | `GetProcessMemoryInfo` working set | Shown as app / installed. |
+
+### Visual design
+
+The overlay copies the Steam performance overlay 1:1: one line on a black
+bar (opacity configurable), square corners, flush against the screen corner
+with no margin, bold colored labels (FPS white, CPU yellow, GPU green, RAM
+purple), regular light-grey values, small raised units, thin grey separators
+and a green frame graph with min/max labels. Keep it that way; visual changes
+need a screenshot in the PR.
+
+Modes (cycled by hotkey / tray): Off, FPS only, FPS + graph, Compact
+(FPS, CPU, GPU), Full (everything).
 
 ## Code conventions
 
@@ -173,6 +194,13 @@ cargo fmt --check
 Debug builds keep a console window for `println!`/panic output; release
 builds use the Windows GUI subsystem.
 
+Preview the overlay without a game, admin rights or HWiNFO (debug builds
+only; the code is compiled out of release builds):
+
+```powershell
+$env:LARP_HUD_DEMO = "1"; cargo run
+```
+
 Manual checks before a release:
 
 - Launch the release `.exe` from a folder with no other files: tray icon
@@ -193,3 +221,5 @@ Manual checks before a release:
   not present through DXGI show `–`.
 - Metrics are per process; multi-process apps (browsers, some launchers)
   only show the process that owns the focused window.
+- CPU temperature requires HWiNFO with shared memory enabled (see above).
+- Frame-generation (DLSS/FSR FG) FPS is not distinguished from rendered FPS.

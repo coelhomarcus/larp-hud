@@ -1,6 +1,9 @@
 //! The on-screen overlay: a click-through, always-on-top layered window drawn
 //! with Direct2D / DirectWrite into a DIB and pushed with `UpdateLayeredWindow`.
 //!
+//! The look mirrors the Steam performance overlay: a single line on a black
+//! bar with square corners, flush against the screen corner.
+//!
 //! The overlay is a regular desktop window that sits above the game. It never
 //! touches the game's swap chain, so it works with borderless / windowed games
 //! and is invisible to anti-cheat. Exclusive fullscreen games draw above every
@@ -14,12 +17,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_TEXT_METRICS, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -38,13 +42,23 @@ use windows::core::{Result, w};
 use windows_numerics::Vector2;
 
 use crate::config::{Config, Corner};
-use layout::{Line, Tone};
+use layout::{Graph, Item, Line, Tone};
 
 const FONT_FAMILY: windows::core::PCWSTR = w!("Segoe UI");
-/// Padding and screen margin in DIPs (scaled by monitor DPI).
-const PADDING: f32 = 6.0;
-const MARGIN: f32 = 8.0;
-const CORNER_RADIUS: f32 = 4.0;
+// All proportions below are relative to the font size.
+/// Units ("GHz", "GB", "℃") and graph labels.
+const SMALL_TEXT: f32 = 0.62;
+/// Raises small text towards the cap height, like a superscript.
+const SMALL_RAISE: f32 = 0.08;
+const PADDING_X: f32 = 0.3;
+const PADDING_Y: f32 = 0.04;
+const SEPARATOR_GAP: f32 = 0.35;
+const GRAPH_WIDTH: f32 = 7.0;
+const GRAPH_LABEL_GAP: f32 = 0.15;
+/// A frame slower than this fraction of the median frame rate is drawn red.
+const GRAPH_SPIKE: f32 = 0.7;
+/// Below this background opacity, text gets a drop shadow to stay readable.
+const SHADOW_BELOW_OPACITY: f32 = 0.5;
 
 fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     let c = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
@@ -53,14 +67,19 @@ fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
 
 fn tone_color(tone: Tone) -> D2D1_COLOR_F {
     match tone {
-        Tone::Value => color(0xF2F2F2, 1.0),
-        Tone::Dim => color(0xA0A4AA, 1.0),
-        Tone::Fps => color(0x5BE37D, 1.0),
-        Tone::Cpu => color(0xE5D36A, 1.0),
-        Tone::Gpu => color(0x3CCB5A, 1.0),
-        Tone::Ram => color(0xB58CE0, 1.0),
+        Tone::Value => color(0xE6E6E6, 1.0),
+        Tone::Dim => color(0x9A9A9A, 1.0),
+        Tone::FpsLabel => color(0xFFFFFF, 1.0),
+        Tone::FpsValue => color(0x35C84F, 1.0),
+        Tone::Cpu => color(0xE2D14F, 1.0),
+        Tone::Gpu => color(0x2CC24B, 1.0),
+        Tone::Ram => color(0xB387E6, 1.0),
     }
 }
+
+const SEPARATOR_COLOR: u32 = 0x7A7A7A;
+const GRAPH_COLOR: u32 = 0x35C84F;
+const GRAPH_SPIKE_COLOR: u32 = 0xE0453C;
 
 extern "system" fn overlay_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCHITTEST {
@@ -122,11 +141,26 @@ impl Drop for Surface {
     }
 }
 
+/// Text formats for one font size: [regular, bold, small].
+struct Fonts {
+    size: f32,
+    regular: IDWriteTextFormat,
+    bold: IDWriteTextFormat,
+    small: IDWriteTextFormat,
+}
+
+/// An item with its measured width, ready to draw.
+enum Measured<'a> {
+    Text { layout: IDWriteTextLayout, tone: Tone, small: bool },
+    Separator,
+    Graph { graph: &'a Graph, top: Option<IDWriteTextLayout>, bottom: Option<IDWriteTextLayout> },
+}
+
 pub struct Overlay {
     hwnd: HWND,
     target: ID2D1DCRenderTarget,
     dwrite: IDWriteFactory,
-    format: Option<(f32, IDWriteTextFormat)>,
+    fonts: Option<Fonts>,
     surface: Option<Surface>,
     visible: bool,
 }
@@ -176,7 +210,7 @@ impl Overlay {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
 
-            Ok(Self { hwnd, target, dwrite, format: None, surface: None, visible: false })
+            Ok(Self { hwnd, target, dwrite, fonts: None, surface: None, visible: false })
         }
     }
 
@@ -195,42 +229,54 @@ impl Overlay {
         }
     }
 
-    /// Draws `lines` on the monitor that contains `anchor_hwnd`.
-    pub fn show(&mut self, lines: &[Line], config: &Config, anchor_hwnd: isize) -> Result<()> {
-        if lines.is_empty() {
+    /// Draws `line` in a corner of the monitor that contains `anchor_hwnd`.
+    pub fn show(&mut self, line: &Line, config: &Config, anchor_hwnd: isize) -> Result<()> {
+        if line.is_empty() {
             self.hide();
             return Ok(());
         }
 
-        let (work, scale) = monitor_area(HWND(anchor_hwnd as _));
-        let format = self.text_format(config.font_size * scale)?;
+        let (monitor, scale) = monitor_area(HWND(anchor_hwnd as _));
+        let size = (config.font_size * scale).round();
+        self.ensure_fonts(size)?;
+        let fonts = self.fonts.as_ref().expect("fonts were just created");
 
-        // Measure every span first to size the window.
-        let mut measured: Vec<Vec<(IDWriteTextLayout, f32, Tone)>> = Vec::with_capacity(lines.len());
-        let mut line_heights = Vec::with_capacity(lines.len());
-        let mut max_width = 0f32;
-        for line in lines {
-            let mut spans = Vec::with_capacity(line.len());
-            let (mut width, mut height) = (0f32, 0f32);
-            for span in line {
-                let text: Vec<u16> = span.text.encode_utf16().collect();
-                // SAFETY: valid factory and text format.
-                let layout = unsafe { self.dwrite.CreateTextLayout(&text, &format, 10_000.0, 10_000.0) }?;
-                let mut m = DWRITE_TEXT_METRICS::default();
-                // SAFETY: out-pointer to a stack value.
-                unsafe { layout.GetMetrics(&mut m) }?;
-                width += m.widthIncludingTrailingWhitespace;
-                height = height.max(m.height);
-                spans.push((layout, m.widthIncludingTrailingWhitespace, span.tone));
-            }
-            max_width = max_width.max(width);
-            line_heights.push(height);
-            measured.push(spans);
+        let line_height = self.measure(&fonts.regular, "0")?.height.ceil();
+        let small_height = self.measure(&fonts.small, "0")?.height;
+
+        // Measure every item first to size the window.
+        let mut items: Vec<(Measured, f32)> = Vec::with_capacity(line.len());
+        for item in line {
+            let measured = match item {
+                Item::Text { text, tone, bold, small } => {
+                    let format = match (*small, *bold) {
+                        (true, _) => &fonts.small,
+                        (false, true) => &fonts.bold,
+                        (false, false) => &fonts.regular,
+                    };
+                    let layout = self.text_layout(format, text)?;
+                    let width = metrics(&layout)?.widthIncludingTrailingWhitespace;
+                    (Measured::Text { layout, tone: *tone, small: *small }, width)
+                }
+                Item::Separator => (Measured::Separator, (2.0 * SEPARATOR_GAP * size + scale).round()),
+                Item::Graph(graph) => {
+                    let label = |v: f32| self.text_layout(&fonts.small, &format!("{:.0}", v.round()));
+                    let has_data = graph.points.len() >= 2;
+                    let top = if has_data { Some(label(graph.max())?) } else { None };
+                    let bottom = if has_data { Some(label(graph.min())?) } else { None };
+                    // Reserve room for three-digit labels so the width stays stable.
+                    let label_width = metrics(&label(888.0)?)?.widthIncludingTrailingWhitespace;
+                    let width = (GRAPH_WIDTH + GRAPH_LABEL_GAP) * size + label_width;
+                    (Measured::Graph { graph, top, bottom }, width.round())
+                }
+            };
+            items.push(measured);
         }
 
-        let pad = (PADDING * scale).round();
-        let width = (max_width + 2.0 * pad).ceil() as i32;
-        let height = (line_heights.iter().sum::<f32>() + 2.0 * pad).ceil() as i32;
+        let pad_x = (PADDING_X * size).round();
+        let pad_y = (PADDING_Y * size).round();
+        let width = (items.iter().map(|(_, w)| w).sum::<f32>() + 2.0 * pad_x).ceil() as i32;
+        let height = (line_height + 2.0 * pad_y) as i32;
         self.ensure_surface(width, height)?;
         let surface = self.surface.as_ref().expect("surface was just created");
 
@@ -242,40 +288,113 @@ impl Overlay {
             self.target.Clear(Some(&color(0, 0.0)));
 
             let background = self.target.CreateSolidColorBrush(&color(0x000000, config.background_opacity), None)?;
-            let radius = CORNER_RADIUS * scale;
-            let rect = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 },
-                radiusX: radius,
-                radiusY: radius,
-            };
-            self.target.FillRoundedRectangle(&rect, &background);
+            let full = D2D_RECT_F { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 };
+            self.target.FillRectangle(&full, &background);
 
-            let shadow = self.target.CreateSolidColorBrush(&color(0x000000, 0.85), None)?;
-            let offset = scale.max(1.0).round();
-            let mut y = pad;
-            for (spans, line_height) in measured.iter().zip(&line_heights) {
-                let mut x = pad;
-                for (layout, span_width, tone) in spans {
-                    let brush = self.target.CreateSolidColorBrush(&tone_color(*tone), None)?;
-                    let at = |dx: f32| Vector2 { x: (x + dx).round(), y: (y + dx).round() };
-                    // A 1px drop shadow keeps text readable over bright scenes.
-                    self.target.DrawTextLayout(at(offset), layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    self.target.DrawTextLayout(at(0.0), layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    x += span_width;
+            let shadow = (config.background_opacity < SHADOW_BELOW_OPACITY)
+                .then(|| self.target.CreateSolidColorBrush(&color(0x000000, 0.85), None))
+                .transpose()?;
+            let draw_text = |layout: &IDWriteTextLayout, x: f32, y: f32, tone: Tone| -> Result<()> {
+                if let Some(shadow) = &shadow {
+                    let offset = scale.max(1.0).round();
+                    let at = Vector2 { x: (x + offset).round(), y: (y + offset).round() };
+                    self.target.DrawTextLayout(at, layout, shadow, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
-                y += line_height;
+                let brush = self.target.CreateSolidColorBrush(&tone_color(tone), None)?;
+                self.target.DrawTextLayout(
+                    Vector2 { x: x.round(), y: y.round() },
+                    layout,
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                Ok(())
+            };
+
+            let top = pad_y;
+            let mut x = pad_x;
+            for (item, item_width) in &items {
+                match item {
+                    Measured::Text { layout, tone, small } => {
+                        let y = if *small { top + SMALL_RAISE * size } else { top };
+                        draw_text(layout, x, y, *tone)?;
+                    }
+                    Measured::Separator => {
+                        let brush = self.target.CreateSolidColorBrush(&color(SEPARATOR_COLOR, 1.0), None)?;
+                        let left = (x + SEPARATOR_GAP * size).round();
+                        let bar = D2D_RECT_F {
+                            left,
+                            top: top + (line_height * 0.18).round(),
+                            right: left + scale.max(1.0).round(),
+                            bottom: top + (line_height * 0.82).round(),
+                        };
+                        self.target.FillRectangle(&bar, &brush);
+                    }
+                    Measured::Graph { graph, top: max_label, bottom: min_label } => {
+                        let plot = D2D_RECT_F {
+                            left: x,
+                            top: top + (line_height * 0.15).round(),
+                            right: x + (GRAPH_WIDTH * size).round(),
+                            bottom: top + (line_height * 0.85).round(),
+                        };
+                        self.draw_graph(graph, plot, scale)?;
+                        let label_x = plot.right + GRAPH_LABEL_GAP * size;
+                        if let Some(label) = max_label {
+                            draw_text(label, label_x, top, Tone::FpsValue)?;
+                        }
+                        if let Some(label) = min_label {
+                            draw_text(label, label_x, top + line_height - small_height, Tone::FpsValue)?;
+                        }
+                    }
+                }
+                x += item_width;
             }
             self.target.EndDraw(None, None)?;
         }
 
-        let margin = (MARGIN * scale).round() as i32;
+        // Flush against the screen corner, like the Steam overlay.
         let position = match config.corner {
-            Corner::TopLeft => POINT { x: work.left + margin, y: work.top + margin },
-            Corner::TopRight => POINT { x: work.right - margin - width, y: work.top + margin },
-            Corner::BottomLeft => POINT { x: work.left + margin, y: work.bottom - margin - height },
-            Corner::BottomRight => POINT { x: work.right - margin - width, y: work.bottom - margin - height },
+            Corner::TopLeft => POINT { x: monitor.left, y: monitor.top },
+            Corner::TopRight => POINT { x: monitor.right - width, y: monitor.top },
+            Corner::BottomLeft => POINT { x: monitor.left, y: monitor.bottom - height },
+            Corner::BottomRight => POINT { x: monitor.right - width, y: monitor.bottom - height },
         };
         self.present(position, SIZE { cx: width, cy: height })
+    }
+
+    /// Frame-rate line: each column is the slowest frame in its bucket, so
+    /// stutters stay visible; frames well below the median are drawn red.
+    fn draw_graph(&self, graph: &Graph, plot: D2D_RECT_F, scale: f32) -> Result<()> {
+        let columns = ((plot.right - plot.left) / (1.5 * scale.max(1.0))) as usize;
+        let points = bucket_min(&graph.points, columns.max(2));
+        if points.len() < 2 {
+            return Ok(());
+        }
+        let mut sorted = graph.points.clone();
+        sorted.sort_by(f32::total_cmp);
+        let spike_below = sorted[sorted.len() / 2] * GRAPH_SPIKE;
+        let range = graph.max().max(1.0);
+
+        let step = (plot.right - plot.left) / (points.len() - 1) as f32;
+        let at = |i: usize, v: f32| Vector2 {
+            x: plot.left + i as f32 * step,
+            y: plot.bottom - (v / range).clamp(0.0, 1.0) * (plot.bottom - plot.top),
+        };
+        // SAFETY: called between BeginDraw and EndDraw on our render target.
+        unsafe {
+            let normal = self.target.CreateSolidColorBrush(&color(GRAPH_COLOR, 1.0), None)?;
+            let spike = self.target.CreateSolidColorBrush(&color(GRAPH_SPIKE_COLOR, 1.0), None)?;
+            for (i, pair) in points.windows(2).enumerate() {
+                let brush = if pair[0] < spike_below || pair[1] < spike_below { &spike } else { &normal };
+                self.target.DrawLine(
+                    at(i, pair[0]),
+                    at(i + 1, pair[1]),
+                    brush,
+                    scale.max(1.0),
+                    None::<&ID2D1StrokeStyle>,
+                );
+            }
+        }
+        Ok(())
     }
 
     fn present(&mut self, position: POINT, size: SIZE) -> Result<()> {
@@ -309,26 +428,41 @@ impl Overlay {
         Ok(())
     }
 
-    fn text_format(&mut self, size: f32) -> Result<IDWriteTextFormat> {
-        if let Some((cached, format)) = &self.format
-            && (*cached - size).abs() < 0.01
-        {
-            return Ok(format.clone());
+    fn text_layout(&self, format: &IDWriteTextFormat, text: &str) -> Result<IDWriteTextLayout> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: valid factory and text format.
+        unsafe { self.dwrite.CreateTextLayout(&text, format, 10_000.0, 10_000.0) }
+    }
+
+    fn measure(&self, format: &IDWriteTextFormat, text: &str) -> Result<DWRITE_TEXT_METRICS> {
+        metrics(&self.text_layout(format, text)?)
+    }
+
+    fn ensure_fonts(&mut self, size: f32) -> Result<()> {
+        if self.fonts.as_ref().is_some_and(|f| (f.size - size).abs() < 0.01) {
+            return Ok(());
         }
-        // SAFETY: valid factory; static font family and locale strings.
-        let format = unsafe {
-            self.dwrite.CreateTextFormat(
-                FONT_FAMILY,
-                None,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!("en-us"),
-            )
-        }?;
-        self.format = Some((size, format.clone()));
-        Ok(format)
+        let create = |weight, size| {
+            // SAFETY: valid factory; static font family and locale strings.
+            unsafe {
+                self.dwrite.CreateTextFormat(
+                    FONT_FAMILY,
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("en-us"),
+                )
+            }
+        };
+        self.fonts = Some(Fonts {
+            size,
+            regular: create(DWRITE_FONT_WEIGHT_NORMAL, size)?,
+            bold: create(DWRITE_FONT_WEIGHT_BOLD, size)?,
+            small: create(DWRITE_FONT_WEIGHT_NORMAL, (size * SMALL_TEXT).round())?,
+        });
+        Ok(())
     }
 
     fn ensure_surface(&mut self, width: i32, height: i32) -> Result<()> {
@@ -348,6 +482,27 @@ impl Drop for Overlay {
     }
 }
 
+fn metrics(layout: &IDWriteTextLayout) -> Result<DWRITE_TEXT_METRICS> {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    // SAFETY: out-pointer to a stack value.
+    unsafe { layout.GetMetrics(&mut m) }?;
+    Ok(m)
+}
+
+/// Splits `points` into at most `buckets` groups and keeps each group's minimum.
+fn bucket_min(points: &[f32], buckets: usize) -> Vec<f32> {
+    if points.len() <= buckets {
+        return points.to_vec();
+    }
+    (0..buckets)
+        .map(|b| {
+            let start = b * points.len() / buckets;
+            let end = ((b + 1) * points.len() / buckets).max(start + 1);
+            points[start..end].iter().copied().fold(f32::MAX, f32::min)
+        })
+        .collect()
+}
+
 /// Full monitor rectangle (games cover the taskbar) and DPI scale for the
 /// monitor containing `hwnd` (primary monitor if none).
 fn monitor_area(hwnd: HWND) -> (RECT, f32) {
@@ -359,5 +514,16 @@ fn monitor_area(hwnd: HWND) -> (RECT, f32) {
         let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
         (info.rcMonitor, dpi_x as f32 / 96.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_keep_the_worst_frame() {
+        assert_eq!(bucket_min(&[60.0, 10.0, 60.0, 60.0], 2), vec![10.0, 60.0]);
+        assert_eq!(bucket_min(&[1.0, 2.0], 5), vec![1.0, 2.0]);
     }
 }

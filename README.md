@@ -1,8 +1,9 @@
 # larp-hud
 
-A tiny, portable performance overlay for Windows. It shows how much of your
-computer the **focused application** is using (FPS, CPU, GPU, RAM, VRAM),
-right on top of it, and lives in the system tray.
+A tiny, portable performance overlay for Windows, styled after the Steam
+performance overlay. It shows how much of your computer the **focused
+application** is using (FPS, CPU, GPU, RAM, VRAM, temperatures), right on top
+of it, and lives in the system tray.
 
 - **Portable**: a single `.exe`. No installer, no dependencies. Open it and it works.
 - **Always follows focus**: whatever window is active is what gets measured.
@@ -18,12 +19,27 @@ right on top of it, and lives in the system tray.
    | Mode | Shows |
    | --- | --- |
    | Off | Nothing |
-   | FPS only | `143 FPS` |
-   | Compact | FPS, CPU, GPU and RAM of the focused app |
-   | Full | App name, FPS with min/max and frame time, app usage, system totals |
+   | FPS only | `143` |
+   | FPS + graph | `FPS 64 ↓56 ↑69 │ frame graph` |
+   | Compact | `FPS 65 ↓59 ↑69 │ CPU 28%/↑119% │ GPU 60%` |
+   | Full | `FPS 57 ↓44 ↑69 │ graph │ CPU 27%/↑119% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
 
-3. Right-click the tray icon for position, "Hide from screen capture",
-   "Start with Windows" and Exit.
+   - `↓` / `↑`: lowest / highest FPS over the last 10 seconds.
+   - `CPU 27%/↑119%`: the app's share of the CPU / the busiest core (above
+     100% while the CPU boosts past its base clock, like Task Manager).
+   - GPU %, VRAM and RAM belong to the focused app; clocks, temperatures and
+     totals are system-wide.
+
+3. Right-click the tray icon for position (any screen corner), background
+   opacity, "Hide from screen capture", "Start with Windows" and Exit.
+
+### CPU temperature needs HWiNFO
+
+Windows has no API for real CPU temperatures; reading them needs a kernel
+driver, which larp-hud refuses to load (it is exactly what anti-cheats flag).
+Run [HWiNFO](https://www.hwinfo.com/) in sensors mode with
+**Settings > Shared Memory Support** enabled and the CPU temperature appears
+automatically. GPU temperature works out of the box.
 
 ### FPS needs administrator rights
 
@@ -44,10 +60,10 @@ deliberately never does.
 Settings are saved to `larp-hud.toml` next to the executable:
 
 ```toml
-mode = "compact"            # off | fps | compact | full
+mode = "compact"            # off | fps | graph | compact | full
 corner = "top_left"         # top_left | top_right | bottom_left | bottom_right
 font_size = 14.0            # at 100% display scaling
-background_opacity = 0.6    # 0.0 - 1.0
+background_opacity = 0.9    # 0.0 - 1.0 (also in the tray menu)
 update_interval_ms = 1000   # 250 - 5000
 hide_from_capture = false   # hide the overlay from screenshots and streams
 ```
@@ -56,10 +72,12 @@ hide_from_capture = false   # hide the overlay from screenshots and streams
 
 | Metric | Source |
 | --- | --- |
-| FPS / frame time | ETW present events from DXGI and D3D9 |
-| CPU | `GetProcessTimes`, `GetSystemTimes` |
+| FPS / frame graph | ETW present events from DXGI and D3D9 |
+| CPU usage / clocks | `GetProcessTimes`, processor performance counters |
 | RAM | `GetProcessMemoryInfo`, `GlobalMemoryStatusEx` |
 | GPU / VRAM | Windows GPU performance counters (same as Task Manager), DXGI |
+| GPU temperature | WDDM adapter performance data (same as Task Manager) |
+| CPU temperature | HWiNFO shared memory, if running |
 
 ## Building
 
@@ -74,10 +92,9 @@ The portable executable is `target/release/larp-hud.exe`.
 ## Roadmap
 
 - [ ] FPS for Vulkan / OpenGL games (DxgKrnl ETW events)
-- [ ] Frame time graph and 1% lows
+- [ ] 1% lows
 - [ ] Aggregate multi-process apps (browsers, launchers)
-- [ ] GPU temperature and clocks (NVML / ADLX, loaded dynamically)
-- [ ] CPU clock speed
+- [ ] GPU clocks and power
 - [ ] Configurable hotkey and colors
 - [ ] Per-app profiles
 

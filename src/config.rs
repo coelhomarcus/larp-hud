@@ -9,17 +9,19 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Off,
-    /// Only the frame rate of the focused app.
+    /// Only the frame rate, e.g. `143`.
     Fps,
-    /// One line: FPS, CPU, GPU and RAM of the focused app.
+    /// FPS with min/max and a frame graph.
+    Graph,
+    /// FPS, CPU and GPU usage.
     #[default]
     Compact,
-    /// Focused app details plus system-wide totals.
+    /// Everything: FPS, graph, CPU, GPU, temperatures, clocks and memory.
     Full,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Off, Mode::Fps, Mode::Compact, Mode::Full];
+    pub const ALL: [Mode; 5] = [Mode::Off, Mode::Fps, Mode::Graph, Mode::Compact, Mode::Full];
 
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
@@ -30,6 +32,7 @@ impl Mode {
         match self {
             Mode::Off => "Off",
             Mode::Fps => "FPS only",
+            Mode::Graph => "FPS + graph",
             Mode::Compact => "Compact",
             Mode::Full => "Full",
         }
@@ -60,6 +63,9 @@ impl Corner {
     }
 }
 
+/// Background opacity choices offered in the tray menu.
+pub const OPACITY_PRESETS: [f32; 6] = [1.0, 0.9, 0.75, 0.5, 0.25, 0.0];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -81,7 +87,7 @@ impl Default for Config {
             mode: Mode::default(),
             corner: Corner::default(),
             font_size: 14.0,
-            background_opacity: 0.6,
+            background_opacity: 0.9,
             update_interval_ms: 1000,
             hide_from_capture: false,
         }
@@ -123,7 +129,7 @@ mod tests {
     #[test]
     fn mode_cycles_through_all_values() {
         let mut m = Mode::Off;
-        for expected in [Mode::Fps, Mode::Compact, Mode::Full, Mode::Off] {
+        for expected in [Mode::Fps, Mode::Graph, Mode::Compact, Mode::Full, Mode::Off] {
             m = m.next();
             assert_eq!(m, expected);
         }

@@ -1,185 +1,221 @@
-//! Turns a metrics [`Snapshot`] into styled text lines. Pure logic, no Win32,
-//! so it is fully unit-testable.
+//! Turns a metrics [`Snapshot`] into a styled single-line layout that mirrors
+//! the Steam performance overlay. Pure logic, no Win32, fully unit-testable.
+//!
+//! Per-application values (CPU %, GPU %, VRAM, RAM) belong to the focused
+//! app; hardware values (busiest core, clocks, temperatures, totals) are
+//! system-wide.
 
 use crate::config::Mode;
 use crate::metrics::Snapshot;
 
-/// Semantic color of a span; the renderer maps it to an actual color.
+/// Semantic color; the renderer maps it to an actual color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Plain numbers and names.
+    /// Numbers and units.
     Value,
-    /// Secondary text: units, separators, hints.
+    /// Secondary text, e.g. "admin" when FPS is unavailable.
     Dim,
-    Fps,
+    /// "FPS" label.
+    FpsLabel,
+    /// The large number of the FPS-only mode.
+    FpsValue,
     Cpu,
     Gpu,
     Ram,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Span {
-    pub text: String,
-    pub tone: Tone,
+pub enum Item {
+    Text {
+        text: String,
+        tone: Tone,
+        /// Labels ("FPS", "CPU", ...) are bold.
+        bold: bool,
+        /// Units ("GHz", "GB", "℃") are small and raised.
+        small: bool,
+    },
+    /// Thin vertical bar between groups.
+    Separator,
+    /// Frame-rate graph of recent frames.
+    Graph(Graph),
 }
 
-pub type Line = Vec<Span>;
-
-/// U+2007 FIGURE SPACE has the width of a digit, so padded numbers keep the
-/// overlay from jittering as values change.
-const FIGURE_SPACE: char = '\u{2007}';
-const MISSING: &str = "–";
-const SEPARATOR: &str = "  │  ";
-
-fn span(text: impl Into<String>, tone: Tone) -> Span {
-    Span { text: text.into(), tone }
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Graph {
+    /// Instantaneous FPS of each recent frame, oldest first.
+    pub points: Vec<f32>,
 }
 
-fn pad(value: String, width: usize) -> String {
-    let len = value.chars().count();
-    let mut out: String = std::iter::repeat_n(FIGURE_SPACE, width.saturating_sub(len)).collect();
-    out.push_str(&value);
-    out
-}
+impl Graph {
+    pub fn max(&self) -> f32 {
+        self.points.iter().copied().fold(0.0, f32::max)
+    }
 
-fn int(value: Option<f32>, width: usize) -> String {
-    pad(value.map_or_else(|| MISSING.to_owned(), |v| format!("{:.0}", v.round())), width)
-}
-
-fn percent(value: Option<f32>) -> String {
-    format!("{}%", int(value, 3))
-}
-
-fn bytes(value: Option<u64>) -> String {
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    match value {
-        None => MISSING.to_owned(),
-        Some(b) if (b as f64) < GIB => format!("{:.0} MB", b as f64 / MIB),
-        Some(b) => format!("{:.1} GB", b as f64 / GIB),
+    pub fn min(&self) -> f32 {
+        self.points.iter().copied().reduce(f32::min).unwrap_or(0.0)
     }
 }
 
-fn used_of_total(used: Option<u64>, total: Option<u64>) -> String {
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+pub type Line = Vec<Item>;
+
+const MISSING: &str = "–";
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+fn label(text: &str, tone: Tone) -> Item {
+    Item::Text { text: text.to_owned(), tone, bold: true, small: false }
+}
+
+fn value(text: impl Into<String>) -> Item {
+    Item::Text { text: text.into(), tone: Tone::Value, bold: false, small: false }
+}
+
+fn unit(text: &str) -> Item {
+    Item::Text { text: text.to_owned(), tone: Tone::Value, bold: false, small: true }
+}
+
+fn int(v: Option<f32>) -> String {
+    v.map_or_else(|| MISSING.to_owned(), |v| format!("{:.0}", v.round()))
+}
+
+fn percent(v: Option<f32>) -> String {
+    v.map_or_else(|| MISSING.to_owned(), |v| format!("{:.0}%", v.round()))
+}
+
+fn gigabytes(used: Option<u64>, total: Option<u64>) -> String {
+    let gb = |b: u64| format!("{:.1}", b as f64 / GIB);
     match (used, total) {
-        (Some(u), Some(t)) => format!("{:.1}/{:.1} GB", u as f64 / GIB, t as f64 / GIB),
-        (Some(u), None) => bytes(Some(u)),
+        (Some(u), Some(t)) => format!("{}/{}", gb(u), gb(t)),
+        (Some(u), None) => gb(u),
         _ => MISSING.to_owned(),
     }
 }
 
-/// Builds the overlay content for `mode`. Returns no lines for [`Mode::Off`].
-pub fn build(s: &Snapshot, mode: Mode) -> Vec<Line> {
+/// Builds the overlay line for `mode`. Empty for [`Mode::Off`].
+pub fn build(s: &Snapshot, mode: Mode) -> Line {
     match mode {
         Mode::Off => Vec::new(),
-        Mode::Fps => vec![fps_only(s)],
-        Mode::Compact => vec![compact(s)],
-        Mode::Full => full(s),
+        Mode::Fps => fps_only(s),
+        Mode::Graph => [fps(s), vec![Item::Separator], graph(s)].concat(),
+        Mode::Compact => [fps(s), vec![Item::Separator], cpu(s, false), vec![Item::Separator], gpu(s, false)].concat(),
+        Mode::Full => [
+            fps(s),
+            vec![Item::Separator],
+            graph(s),
+            vec![Item::Separator],
+            cpu(s, true),
+            vec![Item::Separator],
+            gpu(s, true),
+            vec![Item::Separator],
+            ram(s),
+        ]
+        .concat(),
     }
 }
 
 fn fps_only(s: &Snapshot) -> Line {
-    if !s.fps_available {
-        return vec![span("FPS needs admin", Tone::Dim)];
-    }
-    vec![span(int(s.fps.map(|f| f.fps), 3), Tone::Fps), span(" FPS", Tone::Dim)]
+    let text = if s.fps_available { int(s.fps.as_ref().map(|f| f.fps)) } else { "admin".to_owned() };
+    vec![Item::Text { text, tone: Tone::FpsValue, bold: false, small: false }]
 }
 
-fn fps_value(s: &Snapshot) -> Vec<Span> {
+fn fps(s: &Snapshot) -> Line {
+    let mut line = vec![label("FPS", Tone::FpsLabel)];
     if !s.fps_available {
-        return vec![span("FPS ", Tone::Fps), span("admin", Tone::Dim)];
+        line.push(Item::Text { text: " admin".into(), tone: Tone::Dim, bold: false, small: false });
+        return line;
     }
-    vec![span("FPS ", Tone::Fps), span(int(s.fps.map(|f| f.fps), 3), Tone::Value)]
-}
-
-fn compact(s: &Snapshot) -> Line {
-    let p = s.process.as_ref();
-    let mut line = fps_value(s);
-    line.extend([
-        span(SEPARATOR, Tone::Dim),
-        span("CPU ", Tone::Cpu),
-        span(percent(p.and_then(|p| p.cpu_percent)), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("GPU ", Tone::Gpu),
-        span(percent(s.gpu.process_percent), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("RAM ", Tone::Ram),
-        span(bytes(p.and_then(|p| p.ram_bytes)), Tone::Value),
-    ]);
+    match s.fps.as_ref() {
+        Some(f) if f.fps > 0.0 => {
+            line.push(value(format!(" {}  ↓{} ↑{}", int(Some(f.fps)), int(Some(f.low)), int(Some(f.high)))));
+        }
+        Some(_) => line.push(value(" 0")),
+        None => line.push(value(format!(" {MISSING}"))),
+    }
     line
 }
 
-fn full(s: &Snapshot) -> Vec<Line> {
-    let p = s.process.as_ref();
+fn graph(s: &Snapshot) -> Line {
+    let points = s.fps.as_ref().map(|f| f.frame_fps.clone()).unwrap_or_default();
+    vec![Item::Graph(Graph { points })]
+}
 
-    let title = match p {
-        Some(p) => vec![span(p.name.clone(), Tone::Value), span(format!("  pid {}", p.pid), Tone::Dim)],
-        None => vec![span("No focused app", Tone::Dim)],
-    };
-
-    let mut frames = fps_value(s);
-    if let Some(f) = s.fps.filter(|f| f.fps > 0.0) {
-        frames.extend([
-            span(format!("  ↓{}  ↑{}", int(Some(f.low), 3), int(Some(f.high), 3)), Tone::Dim),
-            span(format!("  {:.1} ms", f.frame_time_ms), Tone::Value),
-        ]);
+fn temperature(line: &mut Line, celsius: Option<f32>) {
+    if let Some(c) = celsius {
+        line.extend([value(format!("  {}", int(Some(c)))), unit("℃")]);
     }
+}
 
-    let app = vec![
-        span("APP  ", Tone::Dim),
-        span("CPU ", Tone::Cpu),
-        span(percent(p.and_then(|p| p.cpu_percent)), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("GPU ", Tone::Gpu),
-        span(percent(s.gpu.process_percent), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("RAM ", Tone::Ram),
-        span(bytes(p.and_then(|p| p.ram_bytes)), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("VRAM ", Tone::Gpu),
-        span(bytes(s.gpu.process_vram), Tone::Value),
-    ];
+fn cpu(s: &Snapshot, detailed: bool) -> Line {
+    let app = s.process.as_ref().and_then(|p| p.cpu_percent);
+    let mut text = format!(" {}", percent(app));
+    if let Some(core) = s.cpu.busiest_core_percent {
+        text.push_str(&format!("/↑{}", percent(Some(core))));
+    }
+    let mut line = vec![label("CPU", Tone::Cpu), value(text)];
+    if detailed {
+        if let Some(clock) = s.cpu.clock_ghz {
+            let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
+            line.extend([value(format!("  {clock:.2}{max}")), unit("GHz")]);
+        }
+        temperature(&mut line, s.cpu_temperature_c);
+    }
+    line
+}
 
-    let system = vec![
-        span("SYS  ", Tone::Dim),
-        span("CPU ", Tone::Cpu),
-        span(percent(s.cpu_percent), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("GPU ", Tone::Gpu),
-        span(percent(s.gpu.total_percent), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("RAM ", Tone::Ram),
-        span(used_of_total(s.ram.map(|r| r.0), s.ram.map(|r| r.1)), Tone::Value),
-        span(SEPARATOR, Tone::Dim),
-        span("VRAM ", Tone::Gpu),
-        span(used_of_total(s.gpu.vram_used, s.gpu.vram_total), Tone::Value),
-    ];
+fn gpu(s: &Snapshot, detailed: bool) -> Line {
+    let mut line = vec![label("GPU", Tone::Gpu), value(format!(" {}", percent(s.gpu.process_percent)))];
+    if detailed {
+        temperature(&mut line, s.gpu.temperature_c);
+        line.extend([value(format!("  {}", gigabytes(s.gpu.process_vram, s.gpu.vram_total))), unit("GB")]);
+    }
+    line
+}
 
-    vec![title, frames, app, system]
+fn ram(s: &Snapshot) -> Line {
+    let app = s.process.as_ref().and_then(|p| p.ram_bytes);
+    vec![label("RAM", Tone::Ram), value(format!(" {}", gigabytes(app, s.ram.map(|r| r.1)))), unit("GB")]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::{FpsSample, ProcessSample};
+    use crate::metrics::{CpuSample, FpsSample, GpuSample, ProcessSample};
+
+    const GB: u64 = 1024 * 1024 * 1024;
 
     fn text(line: &Line) -> String {
-        line.iter().map(|s| s.text.as_str()).collect::<String>().replace(FIGURE_SPACE, " ")
+        line.iter()
+            .map(|item| match item {
+                Item::Text { text, .. } => text.clone(),
+                Item::Separator => " | ".into(),
+                Item::Graph(_) => "[graph]".into(),
+            })
+            .collect()
     }
 
     fn sample() -> Snapshot {
         Snapshot {
             process: Some(ProcessSample {
-                pid: 42,
                 name: "game.exe".into(),
-                cpu_percent: Some(27.6),
-                ram_bytes: Some(3 * 1024 * 1024 * 1024 / 2),
+                cpu_percent: Some(27.4),
+                ram_bytes: Some(3 * GB / 2),
             }),
-            fps: Some(FpsSample { fps: 143.4, frame_time_ms: 6.97, low: 120.0, high: 150.0 }),
+            fps: Some(FpsSample {
+                fps: 57.2,
+                frame_time_ms: 17.5,
+                low: 44.0,
+                high: 69.0,
+                frame_fps: vec![60.0, 30.0, 190.0],
+            }),
             fps_available: true,
-            cpu_percent: Some(35.0),
-            ram: Some((14 * 1024 * 1024 * 1024, 32 * 1024 * 1024 * 1024)),
+            cpu: CpuSample { busiest_core_percent: Some(119.2), clock_ghz: Some(4.18), max_clock_ghz: Some(4.3) },
+            cpu_temperature_c: Some(62.4),
+            gpu: GpuSample {
+                process_percent: Some(58.0),
+                vram_total: Some(16 * GB),
+                process_vram: Some(14 * GB),
+                temperature_c: Some(57.0),
+            },
+            ram: Some((14 * GB, 32 * GB)),
             ..Default::default()
         }
     }
@@ -191,31 +227,43 @@ mod tests {
 
     #[test]
     fn fps_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Fps)[0]), "143 FPS");
+        assert_eq!(text(&build(&sample(), Mode::Fps)), "57");
+    }
+
+    #[test]
+    fn graph_mode() {
+        assert_eq!(text(&build(&sample(), Mode::Graph)), "FPS 57  ↓44 ↑69 | [graph]");
     }
 
     #[test]
     fn compact_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Compact)[0]), "FPS 143  │  CPU  28%  │  GPU   –%  │  RAM 1.5 GB");
+        assert_eq!(text(&build(&sample(), Mode::Compact)), "FPS 57  ↓44 ↑69 | CPU 27%/↑119% | GPU 58%");
     }
 
     #[test]
-    fn full_mode_has_four_lines() {
-        let lines = build(&sample(), Mode::Full);
-        assert_eq!(lines.len(), 4);
-        assert_eq!(text(&lines[0]), "game.exe  pid 42");
-        assert_eq!(text(&lines[1]), "FPS 143  ↓120  ↑150  7.0 ms");
-        assert!(text(&lines[3]).contains("RAM 14.0/32.0 GB"));
+    fn full_mode() {
+        assert_eq!(
+            text(&build(&sample(), Mode::Full)),
+            "FPS 57  ↓44 ↑69 | [graph] | CPU 27%/↑119%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+        );
+    }
+
+    #[test]
+    fn missing_sensors_are_omitted() {
+        let s = Snapshot { cpu_temperature_c: None, cpu: CpuSample::default(), ..sample() };
+        assert_eq!(text(&cpu(&s, true)), "CPU 27%");
     }
 
     #[test]
     fn missing_admin_is_explained() {
         let s = Snapshot { fps_available: false, ..sample() };
-        assert_eq!(text(&build(&s, Mode::Fps)[0]), "FPS needs admin");
+        assert_eq!(text(&build(&s, Mode::Fps)), "admin");
+        assert_eq!(text(&fps(&s)), "FPS admin");
     }
 
     #[test]
-    fn small_memory_uses_megabytes() {
-        assert_eq!(bytes(Some(512 * 1024 * 1024)), "512 MB");
+    fn graph_range() {
+        let g = Graph { points: vec![60.0, 6.0, 190.0] };
+        assert_eq!((g.min(), g.max()), (6.0, 190.0));
     }
 }
