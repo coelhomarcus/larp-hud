@@ -48,7 +48,8 @@ Windows has no API for real CPU temperatures; reading them needs a kernel
 driver, which larp-hud refuses to load (it is exactly what anti-cheats flag).
 Run [HWiNFO](https://www.hwinfo.com/) in sensors mode with
 **Settings > Shared Memory Support** enabled and the CPU temperature appears
-automatically. GPU temperature works out of the box.
+automatically; until then it shows as `–℃` and the tray menu links to the
+HWiNFO download. GPU temperature works out of the box.
 
 ### FPS needs administrator rights
 
@@ -103,10 +104,13 @@ The portable executable is `target/release/larp-hud.exe`.
 
 ## Roadmap
 
-- [ ] 1% lows
-- [ ] Aggregate multi-process apps (browsers, launchers)
-- [ ] GPU clocks and power
+- [x] 1% lows
+- [x] Aggregate multi-process apps (browsers, launchers)
+- [x] GPU clock
+- [x] Whole-PC usage toggle
+- [x] Choose the monitor (or follow the focused window)
+- [x] Benchmark, Temperatures and Hardware modes; vertical layout
+- [ ] GPU power draw (the driver value's unit is not verified yet)
 - [ ] Configurable hotkey and colors
-- [ ] Per-app profiles
 
 See [AGENTS.md](AGENTS.md) for architecture and contribution rules.

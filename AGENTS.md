@@ -37,7 +37,8 @@ Allowed:
 - `OpenProcess` with **`PROCESS_QUERY_LIMITED_INFORMATION` only**, closed
   immediately after use (see `LimitedHandle` in `src/metrics/process.rs`).
 - Performance counters (PDH), `GlobalMemoryStatusEx`, DXGI adapter
-  enumeration, `D3DKMTQueryAdapterInfo` (GPU temperature, as Task Manager).
+  enumeration, `D3DKMTQueryAdapterInfo` (GPU temperature and clock, as Task
+  Manager), Toolhelp process snapshots (process names and parents only).
 - Reading sensor data that another tool *publishes* for this purpose, such as
   HWiNFO's shared memory (`Global\HWiNFO_SENS_SM2`), read-only.
 - **ETW** (Event Tracing for Windows) to observe present events for FPS.
@@ -64,21 +65,21 @@ If a feature cannot be built within these rules, it does not ship.
 src/
 ├── main.rs            Entry point: single instance, DPI awareness, error box
 ├── app.rs             Controller: hidden window, message loop, tray menu
-├── config.rs          Config + Mode/Corner enums, load/save next to the exe
+├── config.rs          Config + Mode/Corner/Orientation enums, load/save next to the exe
 ├── tray.rs            Notification-area icon (Shell_NotifyIconW)
 ├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
 ├── overlay/
 │   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer, frame graph
-│   ├── layout.rs      Snapshot -> one Steam-style line of items (pure, unit-tested)
+│   ├── layout.rs      Snapshot -> Steam-style groups of items (pure, unit-tested)
 │   └── monitors.rs    Display enumeration for pinning the overlay to a monitor
 └── metrics/
     ├── mod.rs         Snapshot type + sampler thread
     ├── pdh.rs         RAII wrapper over performance counters
-    ├── process.rs     Foreground pid, per-process CPU / RAM
-    ├── system.rs      CPU clocks, system RAM
-    ├── gpu.rs         GPU utilization + VRAM (PDH), capacity (DXGI), temperature (D3DKMT)
+    ├── process.rs     Foreground pid, app process group, app CPU / RAM
+    ├── system.rs      Whole-PC CPU usage, CPU clocks, system RAM
+    ├── gpu.rs         GPU utilization + VRAM (PDH), capacity (DXGI), clock + temperature (D3DKMT)
     ├── sensors.rs     CPU temperature from HWiNFO shared memory
-    ├── fps.rs         FPS / frame time / per-frame history via ETW present events
+    ├── fps.rs         FPS / frame time / 1% low / per-frame history via ETW present events
     └── demo.rs        Debug-only synthetic data (LARP_HUD_DEMO=1)
 ```
 
