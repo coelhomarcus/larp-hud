@@ -1,4 +1,4 @@
-//! larp-hud: a portable, anti-cheat-safe performance overlay for Windows.
+//! larp-hud: a performance overlay for Windows that never touches the game.
 //!
 //! Shows FPS, CPU, GPU and memory usage of whatever application has focus.
 

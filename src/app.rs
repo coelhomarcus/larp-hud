@@ -347,8 +347,13 @@ impl App {
                 "Hide from screen capture",
             );
             append(menu, MF_STRING | check(win::autostart_enabled()), CMD_AUTOSTART, "Start with Windows");
-            if !self.snapshot.fps_available && !win::is_elevated() {
-                append(menu, MF_STRING, CMD_RESTART_ADMIN, "Restart as administrator (enables FPS)");
+            if !win::is_elevated() {
+                append(
+                    menu,
+                    MF_STRING,
+                    CMD_RESTART_ADMIN,
+                    "Restart as administrator (enables FPS and CPU temperature)",
+                );
             }
             append(menu, MF_SEPARATOR, 0, "");
             append(menu, MF_STRING, CMD_EXIT, "Exit");

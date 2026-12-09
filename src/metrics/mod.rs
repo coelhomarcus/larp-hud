@@ -1,6 +1,7 @@
 //! Metric collection. Everything here runs on a dedicated sampler thread so a
 //! slow counter query never stalls the UI thread.
 
+mod cpu_temp;
 #[cfg(debug_assertions)]
 mod demo;
 mod fps;
@@ -31,6 +32,8 @@ pub struct Snapshot {
     pub fps_available: bool,
     pub gpu: GpuSample,
     pub cpu: CpuSample,
+    /// Hottest CPU sensor in degrees Celsius; needs the PawnIO driver and admin rights.
+    pub cpu_temperature_c: Option<f32>,
     /// (used, total) physical memory in bytes.
     pub ram: Option<(u64, u64)>,
 }
@@ -76,6 +79,7 @@ fn run(stop: &AtomicBool, interval_ms: &AtomicU64, publish: impl Fn(Snapshot)) {
     let mut fps = fps::FpsTracker::start().ok();
     let mut gpu = gpu::GpuSampler::new();
     let mut cpu = system::CpuSampler::new();
+    let mut cpu_temperature = cpu_temp::CpuTemperature::new();
     let mut proc_sampler = process::ProcessSampler::new();
     let mut target: Option<(u32, isize)> = None;
     #[cfg(debug_assertions)]
@@ -98,6 +102,7 @@ fn run(stop: &AtomicBool, interval_ms: &AtomicU64, publish: impl Fn(Snapshot)) {
             fps_available: fps.is_some(),
             gpu: gpu.sample(&app),
             cpu: cpu.as_mut().map(|c| c.sample()).unwrap_or_default(),
+            cpu_temperature_c: cpu_temperature.sample(),
             ram: system::memory(),
         };
         #[cfg(debug_assertions)]

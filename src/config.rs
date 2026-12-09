@@ -19,12 +19,12 @@ pub enum Mode {
     Graph,
     /// Frame pacing: FPS, 1% low, frame time and the frame graph.
     Benchmark,
-    /// FPS, CPU usage, GPU usage and temperature.
+    /// FPS, CPU and GPU usage and temperatures.
     #[default]
     Compact,
     /// CPU, GPU and memory in detail, without FPS (for non-game apps).
     Hardware,
-    /// Everything: FPS, graph, CPU, GPU, GPU temperature, clocks and memory.
+    /// Everything: FPS, graph, CPU, GPU, temperatures, clocks and memory.
     Full,
 }
 

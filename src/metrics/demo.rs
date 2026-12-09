@@ -25,4 +25,5 @@ pub fn fill(snapshot: &mut Snapshot, tick: u32) {
         frame_fps,
     });
     snapshot.gpu.temperature_c.get_or_insert(57.0);
+    snapshot.cpu_temperature_c.get_or_insert(62.0);
 }
