@@ -36,8 +36,9 @@ of it, and lives in the system tray.
    - Tick **Whole PC usage** in the tray menu to show CPU, GPU, VRAM and RAM
      for the entire machine instead. FPS always belongs to the focused app.
 
-3. The tray menu also has **Monitor** (follow the focused window, or pin the
-   overlay to one display), position (any screen corner), background opacity,
+3. The tray menu also has **Layout** (one horizontal line, or one group per
+   row), **Monitor** (follow the focused window, or pin the overlay to one
+   display), position (any screen corner), background opacity,
    "Hide from screen capture", "Start with Windows" and Exit.
 
 ### CPU temperature needs HWiNFO
@@ -69,6 +70,7 @@ Settings are saved to `larp-hud.toml` next to the executable:
 ```toml
 mode = "compact"            # off | fps | graph | benchmark | compact | temperatures | hardware | full
 corner = "top_left"         # top_left | top_right | bottom_left | bottom_right
+orientation = "horizontal"  # horizontal | vertical (one group per row)
 font_size = 14.0            # at 100% display scaling
 background_opacity = 0.9    # 0.0 - 1.0 (also in the tray menu)
 update_interval_ms = 1000   # 250 - 5000

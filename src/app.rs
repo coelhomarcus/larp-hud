@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::config::{Config, Corner, Mode, OPACITY_PRESETS};
+use crate::config::{Config, Corner, Mode, OPACITY_PRESETS, Orientation};
 use crate::metrics::{SamplerThread, Snapshot};
 use crate::overlay::{Overlay, layout, monitors};
 use crate::tray::{Tray, WM_TRAY};
@@ -36,6 +36,7 @@ const CMD_EXIT: usize = 399;
 const CMD_OPACITY_BASE: usize = 400;
 /// "Follow focused window"; pinned monitors follow at +1, +2, ...
 const CMD_MONITOR_FOLLOW: usize = 500;
+const CMD_ORIENTATION_BASE: usize = 600;
 const MAX_MONITORS: usize = 16;
 
 /// Opened from the tray when the CPU temperature is unavailable.
@@ -220,6 +221,11 @@ impl App {
                 self.config.save();
                 self.redraw();
             }
+            c if (CMD_ORIENTATION_BASE..CMD_ORIENTATION_BASE + Orientation::ALL.len()).contains(&c) => {
+                self.config.orientation = Orientation::ALL[c - CMD_ORIENTATION_BASE];
+                self.config.save();
+                self.redraw();
+            }
             CMD_MONITOR_FOLLOW => {
                 self.config.monitor = None;
                 self.config.save();
@@ -293,6 +299,12 @@ impl App {
                 append(opacities, MF_STRING | RADIO | checked, CMD_OPACITY_BASE + i, &label);
             }
 
+            let orientations = CreatePopupMenu().ok()?;
+            for (i, orientation) in Orientation::ALL.iter().enumerate() {
+                let checked = if *orientation == self.config.orientation { MF_CHECKED } else { Default::default() };
+                append(orientations, MF_STRING | RADIO | checked, CMD_ORIENTATION_BASE + i, orientation.label());
+            }
+
             let displays = CreatePopupMenu().ok()?;
             let radio = |on: bool| MF_STRING | RADIO | if on { MF_CHECKED } else { Default::default() };
             append(displays, radio(pinned.is_none()), CMD_MONITOR_FOLLOW, "Follow focused window");
@@ -311,6 +323,7 @@ impl App {
             append(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &title);
             append(menu, MF_SEPARATOR, 0, "");
             append(menu, MF_POPUP, modes.0 as usize, "Mode");
+            append(menu, MF_POPUP, orientations.0 as usize, "Layout");
             append(menu, MF_POPUP, displays.0 as usize, "Monitor");
             append(menu, MF_POPUP, corners.0 as usize, "Position");
             append(menu, MF_POPUP, opacities.0 as usize, "Background opacity");

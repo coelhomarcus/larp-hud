@@ -76,6 +76,28 @@ impl Corner {
     }
 }
 
+/// How the overlay's groups are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// One line with separators, like the Steam overlay.
+    #[default]
+    Horizontal,
+    /// One group per row, for a corner panel.
+    Vertical,
+}
+
+impl Orientation {
+    pub const ALL: [Orientation; 2] = [Orientation::Horizontal, Orientation::Vertical];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Orientation::Horizontal => "Horizontal",
+            Orientation::Vertical => "Vertical",
+        }
+    }
+}
+
 /// Background opacity choices offered in the tray menu.
 pub const OPACITY_PRESETS: [f32; 6] = [1.0, 0.9, 0.75, 0.5, 0.25, 0.0];
 
@@ -84,6 +106,7 @@ pub const OPACITY_PRESETS: [f32; 6] = [1.0, 0.9, 0.75, 0.5, 0.25, 0.0];
 pub struct Config {
     pub mode: Mode,
     pub corner: Corner,
+    pub orientation: Orientation,
     /// Font size in DIPs at 100% scaling.
     pub font_size: f32,
     /// Background opacity, 0.0 (transparent) to 1.0 (solid).
@@ -105,6 +128,7 @@ impl Default for Config {
         Self {
             mode: Mode::default(),
             corner: Corner::default(),
+            orientation: Orientation::default(),
             font_size: 14.0,
             background_opacity: 0.9,
             update_interval_ms: 1000,

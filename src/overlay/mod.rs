@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Result, w};
 use windows_numerics::Vector2;
 
-use crate::config::{Config, Corner};
+use crate::config::{Config, Corner, Orientation};
 use layout::{Graph, Item, Line, Tone};
 
 const FONT_FAMILY: windows::core::PCWSTR = w!("Segoe UI");
@@ -60,6 +60,8 @@ const GRAPH_LABEL_GAP: f32 = 0.15;
 const GRAPH_SPIKE: f32 = 0.7;
 /// Below this background opacity, text gets a drop shadow to stay readable.
 const SHADOW_BELOW_OPACITY: f32 = 0.5;
+/// Space between rows of the vertical layout, in ems.
+const ROW_GAP: f32 = 0.1;
 
 fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     let c = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
@@ -281,8 +283,12 @@ impl Overlay {
 
         let pad_x = (PADDING_X * size).round();
         let pad_y = (PADDING_Y * size).round();
-        let width = (items.iter().map(|(_, w)| w).sum::<f32>() + 2.0 * pad_x).ceil() as i32;
-        let height = (line_height + 2.0 * pad_y) as i32;
+        let vertical = config.orientation == Orientation::Vertical;
+        let shape: Vec<(bool, f32)> = items.iter().map(|(m, w)| (matches!(m, Measured::Separator), *w)).collect();
+        let placement = place(&shape, vertical);
+        let row_height = line_height + if vertical { (ROW_GAP * size).round() } else { 0.0 };
+        let width = (placement.width + 2.0 * pad_x).ceil() as i32;
+        let height = (placement.rows as f32 * row_height - (row_height - line_height) + 2.0 * pad_y) as i32;
         self.ensure_surface(width, height)?;
         let surface = self.surface.as_ref().expect("surface was just created");
 
@@ -316,9 +322,10 @@ impl Overlay {
                 Ok(())
             };
 
-            let top = pad_y;
-            let mut x = pad_x;
-            for (item, item_width) in &items {
+            for ((item, _), spot) in items.iter().zip(&placement.spots) {
+                let Some((x, row)) = *spot else { continue };
+                let x = pad_x + x;
+                let top = pad_y + row as f32 * row_height;
                 match item {
                     Measured::Text { layout, tone, small } => {
                         let y = if *small { top + SMALL_RAISE * size } else { top };
@@ -352,7 +359,6 @@ impl Overlay {
                         }
                     }
                 }
-                x += item_width;
             }
             self.target.EndDraw(None, None)?;
         }
@@ -509,8 +515,35 @@ fn bucket_min(points: &[f32], buckets: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Full monitor rectangle (games cover the taskbar) and DPI scale for the
-/// monitor containing `hwnd` (primary monitor if none).
+/// Item positions: `(x, row)` per item, `None` for items not drawn.
+#[derive(Debug, PartialEq)]
+struct Placement {
+    spots: Vec<Option<(f32, usize)>>,
+    /// Widest row.
+    width: f32,
+    rows: usize,
+}
+
+/// Lays items out left to right. Vertically, every separator starts a new
+/// row instead of being drawn, so each group gets its own line.
+fn place(items: &[(bool, f32)], vertical: bool) -> Placement {
+    let mut spots = Vec::with_capacity(items.len());
+    let (mut x, mut row, mut width) = (0.0f32, 0usize, 0.0f32);
+    for &(separator, item_width) in items {
+        if separator && vertical {
+            spots.push(None);
+            row += 1;
+            x = 0.0;
+            continue;
+        }
+        spots.push(Some((x, row)));
+        x += item_width;
+        width = width.max(x);
+    }
+    Placement { spots, width, rows: row + 1 }
+}
+
+/// Full monitor rectangle (games cover the taskbar) and DPI scale of `monitor`.
 fn monitor_area(monitor: HMONITOR) -> (RECT, f32) {
     // SAFETY: monitor queries with out-pointers to stack values.
     unsafe {
@@ -525,6 +558,24 @@ fn monitor_area(monitor: HMONITOR) -> (RECT, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_placement_keeps_one_row() {
+        let p = place(&[(false, 10.0), (true, 4.0), (false, 6.0)], false);
+        assert_eq!(
+            p,
+            Placement { spots: vec![Some((0.0, 0)), Some((10.0, 0)), Some((14.0, 0))], width: 20.0, rows: 1 }
+        );
+    }
+
+    #[test]
+    fn vertical_placement_puts_groups_on_rows() {
+        let p = place(&[(false, 10.0), (false, 5.0), (true, 4.0), (false, 6.0)], true);
+        assert_eq!(
+            p,
+            Placement { spots: vec![Some((0.0, 0)), Some((10.0, 0)), None, Some((0.0, 1))], width: 15.0, rows: 2 }
+        );
+    }
 
     #[test]
     fn buckets_keep_the_worst_frame() {

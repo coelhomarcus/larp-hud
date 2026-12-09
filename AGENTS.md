@@ -123,7 +123,8 @@ bar (opacity configurable), square corners, flush against the screen corner
 with no margin, bold colored labels (FPS white, CPU yellow, GPU green, RAM
 purple), regular light-grey values, small raised units, thin grey separators
 and a green frame graph with min/max labels. Keep it that way; visual changes
-need a screenshot in the PR.
+need a screenshot in the PR. The optional vertical layout stacks the same
+groups one per row instead of separating them with bars.
 
 There are no keyboard shortcuts; everything is set from the tray menu
 (left or right click). Modes: Off, FPS only, FPS + graph, Benchmark
