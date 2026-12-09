@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::config::{Config, Corner, Mode, OPACITY_PRESETS, Orientation};
+use crate::config::{Config, Corner, Mode, OPACITY_PRESETS, Orientation, SIZE_PRESETS};
 use crate::metrics::{SamplerThread, Snapshot};
 use crate::overlay::{Overlay, layout, monitors};
 use crate::tray::{Tray, WM_TRAY};
@@ -36,6 +36,7 @@ const CMD_OPACITY_BASE: usize = 400;
 /// "Follow focused window"; pinned monitors follow at +1, +2, ...
 const CMD_MONITOR_FOLLOW: usize = 500;
 const CMD_ORIENTATION_BASE: usize = 600;
+const CMD_SIZE_BASE: usize = 700;
 const MAX_MONITORS: usize = 16;
 
 /// MFT_RADIOCHECK is typed as a menu *type*; AppendMenuW takes it as a flag.
@@ -245,6 +246,10 @@ impl App {
                     self.redraw();
                 }
             }
+            c if (CMD_SIZE_BASE..CMD_SIZE_BASE + SIZE_PRESETS.len()).contains(&c) => {
+                self.config.font_size = SIZE_PRESETS[c - CMD_SIZE_BASE].1;
+                self.redraw();
+            }
             c if (CMD_OPACITY_BASE..CMD_OPACITY_BASE + OPACITY_PRESETS.len()).contains(&c) => {
                 self.config.background_opacity = OPACITY_PRESETS[c - CMD_OPACITY_BASE];
                 self.redraw();
@@ -303,6 +308,13 @@ impl App {
                 append(opacities, MF_STRING | RADIO | checked, CMD_OPACITY_BASE + i, &label);
             }
 
+            let sizes = CreatePopupMenu().ok()?;
+            for (i, (label, font_size)) in SIZE_PRESETS.iter().enumerate() {
+                let selected = (font_size - self.config.font_size).abs() < 0.05;
+                let checked = if selected { MF_CHECKED } else { Default::default() };
+                append(sizes, MF_STRING | RADIO | checked, CMD_SIZE_BASE + i, label);
+            }
+
             let orientations = CreatePopupMenu().ok()?;
             for (i, orientation) in Orientation::ALL.iter().enumerate() {
                 let checked = if *orientation == self.config.orientation { MF_CHECKED } else { Default::default() };
@@ -328,6 +340,7 @@ impl App {
             append(menu, MF_SEPARATOR, 0, "");
             append(menu, MF_POPUP, modes.0 as usize, "Mode");
             append(menu, MF_POPUP, orientations.0 as usize, "Layout");
+            append(menu, MF_POPUP, sizes.0 as usize, "Size");
             append(menu, MF_POPUP, displays.0 as usize, "Monitor");
             append(menu, MF_POPUP, corners.0 as usize, "Position");
             append(menu, MF_POPUP, opacities.0 as usize, "Background opacity");

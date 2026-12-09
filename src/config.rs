@@ -91,6 +91,12 @@ impl Orientation {
     }
 }
 
+/// Overlay sizes offered in the tray menu: (label, font size at 100% scaling).
+/// Windows display scaling multiplies them, so they stay the same physical
+/// size on every monitor.
+pub const SIZE_PRESETS: [(&str, f32); 5] =
+    [("Small", 12.0), ("Normal", 14.0), ("Large", 18.0), ("Extra large", 24.0), ("Huge", 32.0)];
+
 /// Background opacity choices offered in the tray menu.
 pub const OPACITY_PRESETS: [f32; 6] = [1.0, 0.9, 0.75, 0.5, 0.25, 0.0];
 
