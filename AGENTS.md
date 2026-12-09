@@ -106,7 +106,7 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | Frame graph | Same ETW events | Instantaneous FPS per frame; red = below 70% of the median. |
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
 | CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
-| CPU temperature | HWiNFO shared memory | Only while HWiNFO runs with "Shared Memory Support". Omitted otherwise. |
+| CPU temperature | HWiNFO shared memory | Only while HWiNFO runs with "Shared Memory Support". Shown as `–℃` otherwise. |
 | App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |
 | GPU temperature | `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` | WDDM 2.5+ drivers, hottest adapter. |
 | App RAM | `GetProcessMemoryInfo` working set | Shown as app / installed. |
@@ -121,7 +121,8 @@ and a green frame graph with min/max labels. Keep it that way; visual changes
 need a screenshot in the PR.
 
 Modes (cycled by hotkey / tray): Off, FPS only, FPS + graph, Compact
-(FPS, CPU, GPU), Full (everything).
+(FPS, CPU usage and temperature, GPU usage and temperature), Full
+(everything).
 
 ## Code conventions
 

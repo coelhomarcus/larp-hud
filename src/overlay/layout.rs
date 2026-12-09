@@ -137,29 +137,26 @@ fn graph(s: &Snapshot) -> Line {
     vec![Item::Graph(Graph { points })]
 }
 
+/// Always shown (as `–℃` when unknown) so a missing sensor is visible.
 fn temperature(line: &mut Line, celsius: Option<f32>) {
-    if let Some(c) = celsius {
-        line.extend([value(format!("  {}", int(Some(c)))), unit("℃")]);
-    }
+    line.extend([value(format!("  {}", int(celsius))), unit("℃")]);
 }
 
 fn cpu(s: &Snapshot, detailed: bool) -> Line {
     let app = s.process.as_ref().and_then(|p| p.cpu_percent);
     let mut line = vec![label("CPU", Tone::Cpu), value(format!(" {}", percent(app)))];
-    if detailed {
-        if let Some(clock) = s.cpu.clock_ghz {
-            let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
-            line.extend([value(format!("  {clock:.2}{max}")), unit("GHz")]);
-        }
-        temperature(&mut line, s.cpu_temperature_c);
+    if detailed && let Some(clock) = s.cpu.clock_ghz {
+        let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
+        line.extend([value(format!("  {clock:.2}{max}")), unit("GHz")]);
     }
+    temperature(&mut line, s.cpu_temperature_c);
     line
 }
 
 fn gpu(s: &Snapshot, detailed: bool) -> Line {
     let mut line = vec![label("GPU", Tone::Gpu), value(format!(" {}", percent(s.gpu.process_percent)))];
+    temperature(&mut line, s.gpu.temperature_c);
     if detailed {
-        temperature(&mut line, s.gpu.temperature_c);
         line.extend([value(format!("  {}", gigabytes(s.gpu.process_vram, s.gpu.vram_total))), unit("GB")]);
     }
     line
@@ -232,7 +229,7 @@ mod tests {
 
     #[test]
     fn compact_mode() {
-        assert_eq!(text(&build(&sample(), Mode::Compact)), "FPS 57  ↓44 ↑69 | CPU 27% | GPU 58%");
+        assert_eq!(text(&build(&sample(), Mode::Compact)), "FPS 57  ↓44 ↑69 | CPU 27%  62℃ | GPU 58%  57℃");
     }
 
     #[test]
@@ -244,9 +241,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_sensors_are_omitted() {
+    fn missing_sensors() {
         let s = Snapshot { cpu_temperature_c: None, cpu: CpuSample::default(), ..sample() };
-        assert_eq!(text(&cpu(&s, true)), "CPU 27%");
+        // Unknown clocks are omitted; unknown temperatures stay visible.
+        assert_eq!(text(&cpu(&s, true)), "CPU 27%  –℃");
     }
 
     #[test]

@@ -21,7 +21,7 @@ of it, and lives in the system tray.
    | Off | Nothing |
    | FPS only | `143` |
    | FPS + graph | `FPS 64 ↓56 ↑69 │ frame graph` |
-   | Compact | `FPS 65 ↓59 ↑69 │ CPU 28% │ GPU 60%` |
+   | Compact | `FPS 65 ↓59 ↑69 │ CPU 28% 61℃ │ GPU 60% 57℃` |
    | Full | `FPS 57 ↓44 ↑69 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
 
    - `↓` / `↑`: lowest / highest FPS over the last 10 seconds.
