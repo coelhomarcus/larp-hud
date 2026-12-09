@@ -101,7 +101,7 @@ pub fn run() -> Result<()> {
             );
         }
 
-        let config = Config::load();
+        let config = Config::default();
         let overlay = Overlay::new(instance)?;
         overlay.set_hidden_from_capture(config.hide_from_capture);
         let tray = Tray::new(hwnd, instance, &tooltip(config.mode, None));
@@ -221,7 +221,6 @@ impl App {
     }
 
     fn apply_mode(&mut self) {
-        self.config.save();
         self.refresh_tooltip();
         self.redraw();
     }
@@ -233,39 +232,32 @@ impl App {
             }
             c if (CMD_CORNER_BASE..CMD_CORNER_BASE + Corner::ALL.len()).contains(&c) => {
                 self.config.corner = Corner::ALL[c - CMD_CORNER_BASE];
-                self.config.save();
                 self.redraw();
             }
             c if (CMD_ORIENTATION_BASE..CMD_ORIENTATION_BASE + Orientation::ALL.len()).contains(&c) => {
                 self.config.orientation = Orientation::ALL[c - CMD_ORIENTATION_BASE];
-                self.config.save();
                 self.redraw();
             }
             CMD_MONITOR_FOLLOW => {
                 self.config.monitor = None;
-                self.config.save();
                 self.redraw();
             }
             c if (CMD_MONITOR_FOLLOW + 1..=CMD_MONITOR_FOLLOW + MAX_MONITORS).contains(&c) => {
                 if let Some(device) = self.menu_monitors.get(c - CMD_MONITOR_FOLLOW - 1) {
                     self.config.monitor = Some(device.clone());
-                    self.config.save();
                     self.redraw();
                 }
             }
             c if (CMD_OPACITY_BASE..CMD_OPACITY_BASE + OPACITY_PRESETS.len()).contains(&c) => {
                 self.config.background_opacity = OPACITY_PRESETS[c - CMD_OPACITY_BASE];
-                self.config.save();
                 self.redraw();
             }
             CMD_HIDE_FROM_CAPTURE => {
                 self.config.hide_from_capture = !self.config.hide_from_capture;
                 self.overlay.set_hidden_from_capture(self.config.hide_from_capture);
-                self.config.save();
             }
             CMD_SYSTEM_WIDE => {
                 self.config.system_wide = !self.config.system_wide;
-                self.config.save();
                 self.redraw();
             }
             CMD_AUTOSTART => {

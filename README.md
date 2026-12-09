@@ -68,20 +68,10 @@ deliberately never does.
 
 ## Settings
 
-Settings are saved to `larp-hud.toml` next to the executable:
-
-```toml
-mode = "compact"            # off | fps | graph | benchmark | compact | temperatures | hardware | full
-last_mode = "compact"       # restored by a left click on the tray icon (never off)
-corner = "top_left"         # top_left | top_right | bottom_left | bottom_right
-orientation = "horizontal"  # horizontal | vertical (one group per row)
-font_size = 14.0            # at 100% display scaling
-background_opacity = 0.9    # 0.0 - 1.0 (also in the tray menu)
-update_interval_ms = 1000   # 250 - 5000
-hide_from_capture = false   # hide the overlay from screenshots and streams
-system_wide = false         # whole-PC usage instead of the focused app
-# monitor = '\\.\DISPLAY2'  # pin to a display; omit to follow the focused window
-```
+larp-hud writes no files. Settings changed in the tray menu last until you
+exit; every launch starts in Compact mode, top left, following the focused
+window. The only thing it ever stores is the opt-in **Start with Windows**
+entry in the registry's Run key.
 
 ## How it works
 
