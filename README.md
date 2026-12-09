@@ -1,108 +1,49 @@
 # larp-hud
 
-A tiny, portable performance overlay for Windows, styled after the Steam
-performance overlay. It shows how much of your computer the **focused
-application** is using (FPS, CPU, GPU, RAM, VRAM, temperatures), right on top
-of it, and lives in the system tray.
+A Steam-style performance overlay for Windows. It shows FPS, CPU, GPU, RAM
+and VRAM for the window in focus, and lives in the system tray.
 
-- **Portable**: a single `.exe`. No installer, no dependencies. Open it and it works.
-- **Always follows focus**: whatever window is active is what gets measured.
-- **Anti-cheat safe**: nothing is injected into or read from the game. It uses
-  the same Windows APIs as Task Manager and PresentMon.
-- **Lightweight**: written in Rust, ~0.2% of one CPU core while running.
+- **Portable**: one `.exe`, no installer, writes no files.
+- **Follows focus**: always measures the active window.
+- **Anti-cheat safe**: never touches the game; uses the same APIs as Task Manager.
 
 ## Usage
 
-1. Download `larp-hud.exe` and run it. An icon appears in the system tray.
-2. **Left-click** the tray icon to hide or show the overlay (it comes back in
-   the mode you last used). **Right-click** it and pick a **Mode**:
+Run `larp-hud.exe`. **Left-click** the tray icon to show / hide the overlay,
+**right-click** for settings (mode, layout, monitor, corner, opacity,
+whole-PC usage, start with Windows).
 
-   | Mode | Shows |
-   | --- | --- |
-   | Off | Nothing |
-   | FPS only | `143` |
-   | FPS + graph | `FPS 64 ↓56 ↑69 │ frame graph` |
-   | Benchmark | `FPS 143 ↓121 ↑165 │ 1% LOW 98 │ 6.99ms │ frame graph` |
-   | Compact | `FPS 65 ↓59 ↑69 │ CPU 28% 61℃ │ GPU 60% 57℃` |
-   | Temperatures | `CPU 61℃ │ GPU 57℃` |
-   | Hardware | `CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 2.61GHz 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
-   | Full | `FPS 57 ↓44 ↑69 1% LOW 38 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 2.61GHz 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
-
-   - `↓` / `↑`: lowest / highest FPS over the last 10 seconds.
-   - `1% LOW`: the frame rate 99% of the frames of the last 10 seconds beat;
-     it drops on stutter even when the average looks fine.
-   - `CPU 27%`: the app's share of the whole CPU, like Task Manager.
-   - GPU %, VRAM and RAM belong to the focused app (all of its processes, for
-     browsers and launchers); clocks, temperatures and totals are
-     system-wide.
-   - Tick **Whole PC usage** in the tray menu to show CPU, GPU, VRAM and RAM
-     for the entire machine instead. FPS always belongs to the focused app.
-
-3. The right-click menu also has **Layout** (one horizontal line, or one group per
-   row), **Monitor** (follow the focused window, or pin the overlay to one
-   display), position (any screen corner), background opacity,
-   "Hide from screen capture", "Start with Windows" and Exit.
-
-### CPU temperature needs HWiNFO
-
-Windows has no API for real CPU temperatures; reading them needs a kernel
-driver, which larp-hud refuses to load (it is exactly what anti-cheats flag).
-Run [HWiNFO](https://www.hwinfo.com/) in sensors mode with
-**Settings > Shared Memory Support** enabled and the CPU temperature appears
-automatically; until then it shows as `–℃` and the tray menu links to the
-HWiNFO download. GPU temperature works out of the box.
-
-### FPS needs administrator rights
-
-Frame rate is measured with Event Tracing for Windows (ETW), which Windows
-only allows for administrators (or members of the "Performance Log Users"
-group). Without it, everything except FPS works and the tray menu offers
-**Restart as administrator**.
-
-### Fullscreen games
-
-The overlay is a normal window drawn above the game, so it works with
-**borderless / windowed** games. Exclusive fullscreen draws over everything,
-and showing an overlay there would require hooking the game, which larp-hud
-deliberately never does.
-
-## Settings
-
-larp-hud writes no files. Settings changed in the tray menu last until you
-exit; every launch starts in Compact mode, top left, following the focused
-window. The only thing it ever stores is the opt-in **Start with Windows**
-entry in the registry's Run key.
-
-## How it works
-
-| Metric | Source |
+| Mode | Shows |
 | --- | --- |
-| FPS / frame graph | ETW present events from DXGI and D3D9, or the graphics kernel for OpenGL / Vulkan |
-| CPU usage / clocks | `GetProcessTimes` (app), processor performance counters (whole PC, clocks) |
-| RAM | `GetProcessMemoryInfo`, `GlobalMemoryStatusEx` |
-| GPU / VRAM | Windows GPU performance counters (same as Task Manager), DXGI |
-| GPU temperature / clock | WDDM adapter performance data (same as Task Manager) |
-| CPU temperature | HWiNFO shared memory, if running |
+| FPS only | `143` |
+| FPS + graph | `FPS 64 ↓56 ↑69 │ graph` |
+| Benchmark | `FPS 143 ↓121 ↑165 │ 1% LOW 98 │ 6.99ms │ graph` |
+| Compact | `FPS 65 ↓59 ↑69 │ CPU 28% │ GPU 60% 57℃` |
+| Hardware | `CPU 27% 4.18/↑4.30GHz │ GPU 58% 2.61GHz 57℃ 3.4/8.0GB │ RAM 2.1/31.9GB` |
+| Full | everything above |
 
-## Building
+`↓` / `↑` are the lowest / highest FPS of the last 10 s. `1% LOW` is the frame
+rate 99% of frames beat, which drops when the game stutters.
 
-Requires the Rust stable toolchain (MSVC) on Windows.
+## Good to know
+
+- **FPS needs admin.** Windows only allows FPS tracing (ETW) for
+  administrators; the tray offers a restart as admin.
+- **Use borderless or windowed mode.** Exclusive fullscreen draws over every
+  window, and getting above it would mean hooking the game.
+- **No CPU temperature.** Windows has no API for it: reading it needs a kernel
+  driver (Steam installs one). Drivers are what anti-cheats flag, so larp-hud
+  doesn't use one.
+
+## Build
 
 ```powershell
-cargo build --release
+cargo build --release   # target/release/larp-hud.exe
 ```
-
-The portable executable is `target/release/larp-hud.exe`.
 
 ## Roadmap
 
-- [x] 1% lows
-- [x] Aggregate multi-process apps (browsers, launchers)
-- [x] GPU clock
-- [x] Whole-PC usage toggle
-- [x] Choose the monitor (or follow the focused window)
-- [x] Benchmark, Temperatures and Hardware modes; vertical layout
-- [ ] GPU power draw (the driver value's unit is not verified yet)
+- [ ] GPU power draw
 - [ ] Configurable hotkey and colors
 
-See [AGENTS.md](AGENTS.md) for architecture and contribution rules.
+Architecture and contribution rules: [AGENTS.md](AGENTS.md).
