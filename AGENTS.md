@@ -11,10 +11,23 @@ log messages. No exceptions.
 
 ## Product constraints (do not break)
 
-1. **One portable `.exe`.** No installer, no runtime DLLs, no extra files
-   required to run. Download, double-click, it works.
-   - The C runtime is linked statically (`.cargo/config.toml`).
-   - Assets (icon, version info) are embedded at build time (`build.rs`).
+1. **Shipped as a setup.** `larp-hud-setup-<version>.exe`, built with Inno
+   Setup from `installer/larp-hud.iss` (`installer/build.ps1`). There is no
+   portable build anymore.
+   - Installs per machine into `Program Files\larp-hud` and needs
+     administrator rights, because it also installs the PawnIO driver.
+   - Bundles the official, **unmodified** PawnIO setup (version and SHA-256
+     pinned in `installer/build.ps1`) and runs it silently when the "CPU
+     temperature" task is ticked (default) and PawnIO 2.0.0+ is missing.
+     Skipping the task only loses the CPU temperature.
+   - The uninstaller removes the app and the "Start with Windows" Run value.
+     It leaves PawnIO (shared with other tools; it has its own entry in
+     Installed apps) and the settings.
+   - `larp-hud.exe` itself stays one self-contained file: the C runtime is
+     linked statically (`.cargo/config.toml`), the icon, version info and
+     PawnIO modules are embedded at build time (`build.rs`,
+     `include_bytes!`). It loads no DLL of its own, not even `PawnIOLib.dll`:
+     it talks to the driver with `DeviceIoControl`.
    - It writes exactly one file: the settings, in
      `%LOCALAPPDATA%\larp-hud\config.toml`, never next to the `.exe`.
      The registry is touched only for the opt-in "Start with Windows" Run
@@ -23,27 +36,57 @@ log messages. No exceptions.
 2. **Lives in the system tray.** No main window, no console in release builds.
 3. **Always tracks the focused application** (`GetForegroundWindow`), ignoring
    larp-hud's own windows.
-4. **Must never interfere with anti-cheat.** See the next section; this is the
-   most important rule in the project.
-5. **Windows only** (Windows 10 1809+ / Windows 11, x86_64 and aarch64).
+4. **Never touches the game.** See the next section; this is the most
+   important rule in the project.
+5. **Windows only** (Windows 10 1809+ / Windows 11). The setup is x64; the
+   app also builds for aarch64, without CPU temperature.
 
-## Anti-cheat safety rules
+## Anti-cheat and kernel access rules
 
 Anti-cheat software (EAC, BattlEye, Vanguard, FACEIT, etc.) flags programs
-that touch the game process. larp-hud only observes the system from the
-outside, the same way Task Manager and PresentMon do.
+that touch the game process, and some also flag third-party kernel drivers.
+larp-hud observes the system from the outside, the same way Task Manager and
+PresentMon do. Its one kernel component is the PawnIO driver, used only to
+read the CPU temperature.
 
-Allowed:
+### The PawnIO exception
+
+Windows has no user-mode API for CPU temperature: the sensors are Intel
+MSRs and AMD SMN registers that only kernel code can read. We accept the
+risk of a driver for it, under these conditions:
+
+- **PawnIO only** ([pawnio.eu](https://pawnio.eu), open source, signed, not
+  on Microsoft's vulnerable driver blocklist). The driver runs only modules
+  signed by its author; larp-hud embeds the official modules from
+  [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) unmodified, in
+  `assets/pawnio/` (versions and hashes in its README).
+- **Read-only, thermal registers only**, all in `src/metrics/cpu_temp.rs`:
+  - Intel (`IntelMSR`): `ioctl_read_msr` on `0x1A2` (TjMax) and `0x1B1`
+    (package temperature).
+  - AMD Zen (`AMDFamily17`): `ioctl_read_smn` on `0x59800` (Tctl), holding
+    the shared `Global\Access_PCI` mutex like other hardware monitors.
+
+  Adding a register means listing it here first, with its source.
+- **Optional and fail-safe.** The setup lets the user skip PawnIO. Without
+  it, without admin rights or on an unsupported CPU the temperature shows
+  `–` and nothing else changes.
+- Known risk: FACEIT blocked PawnIO before 2.1.0 (an old certificate); other
+  anti-cheats have not been verified. If one blocks it, the answer is to
+  uninstall PawnIO, never to hide it.
+
+### Allowed
 
 - `OpenProcess` with **`PROCESS_QUERY_LIMITED_INFORMATION` only**, closed
   immediately after use (see `LimitedHandle` in `src/metrics/process.rs`).
 - Performance counters (PDH), `GlobalMemoryStatusEx`, DXGI adapter
   enumeration, `D3DKMTQueryAdapterInfo` (GPU temperature and clock, as Task
-  Manager), Toolhelp process snapshots (process names and parents only).
+  Manager), Toolhelp process snapshots (process names and parents only),
+  `CPUID`.
 - **ETW** (Event Tracing for Windows) to observe present events for FPS.
+- The PawnIO device, within the rules above.
 - A separate, click-through, top-most layered window for drawing.
 
-Forbidden (never add, not even behind a flag):
+### Forbidden (never add, not even behind a flag)
 
 - DLL injection, `CreateRemoteThread`, `SetWindowsHookEx` into other processes,
   hooking `Present`/`SwapBuffers`, or any graphics API interception.
@@ -51,9 +94,11 @@ Forbidden (never add, not even behind a flag):
   `PROCESS_ALL_ACCESS`, `PROCESS_DUP_HANDLE`, or reading/writing another
   process's memory.
 - Keeping long-lived handles to the target process.
-- Kernel drivers, or loading third-party drivers (e.g. WinRing0) for sensors.
-  This is why there is no CPU temperature: Windows exposes no user-mode API
-  for it (Steam reads it with its own kernel driver).
+- Any write through PawnIO (`ioctl_write_msr`, PCI/SMN/port writes):
+  no overclocking, undervolting, fan or power control.
+- Custom, modified or unofficial PawnIO modules, and any other kernel driver:
+  our own, WinRing0, inpoutx64, or anything on the vulnerable driver
+  blocklist.
 - Simulated input or anything that interacts with the game window.
 
 If a feature cannot be built within these rules, it does not ship.
@@ -77,8 +122,13 @@ src/
     ├── process.rs     Foreground pid, app process group, app CPU / RAM
     ├── system.rs      Whole-PC CPU usage, CPU clocks, system RAM
     ├── gpu.rs         GPU utilization + VRAM (PDH), capacity (DXGI), clock + temperature (D3DKMT)
+    ├── cpu_temp.rs    CPU temperature through the PawnIO driver (Intel MSR, AMD SMN)
     ├── fps.rs         FPS / frame time / 1% low / per-frame history via ETW present events
     └── demo.rs        Debug-only synthetic data (LARP_HUD_DEMO=1)
+assets/pawnio/         Official signed PawnIO modules, embedded in the .exe
+installer/
+├── larp-hud.iss       Inno Setup script: app, Start menu entry, PawnIO setup
+└── build.ps1          Release build + pinned PawnIO download + setup compile
 ```
 
 ### Threading model
@@ -91,7 +141,7 @@ src/
 - **Sampler thread** (`metrics::SamplerThread`): collects all metrics every
   `update_interval_ms`, stores the newest `Snapshot` in an
   `Arc<Mutex<Option<Snapshot>>>` and posts `WM_SNAPSHOT` to the controller
-  window. PDH and ETW objects are created and dropped on this thread.
+  window. PDH, ETW and PawnIO handles are created and dropped on this thread.
 - **ETW thread** (spawned by `ferrisetw`): records present timestamps per
   process into a shared map. Keep its callback tiny and allocation-light.
 
@@ -109,6 +159,7 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | App process group | Toolhelp process snapshot | Focused process plus ancestors / descendants with the same executable; app CPU, RAM, GPU and VRAM are summed over them, FPS comes from whichever one presents. |
 | CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
 | App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |
+| CPU temperature | PawnIO driver: Intel `IA32_PACKAGE_THERM_STATUS` (0x1B1) below TjMax (0x1A2); AMD Zen `THM_TCON_CUR_TMP` (SMN 0x59800) | Requires admin and PawnIO. Intel needs the package sensor (CPUID 06H EAX bit 6). AMD shows Tctl minus the k10temp Tdie offset (some Zen 1 / Zen+). Older AMD families and ARM show `–`. |
 | GPU temperature | `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` | WDDM 2.5+ drivers, hottest adapter. |
 | GPU clock | `D3DKMTQueryAdapterInfo(KMTQAITYPE_NODEPERFDATA)`, node 0 | 3D engine core clock, fastest adapter. The adapter `Power` field is not shown: its unit could not be verified. |
 | App RAM | `GetProcessMemoryInfo` working set | Shown as app / installed. |
@@ -130,7 +181,7 @@ There are no keyboard shortcuts. A left click on the tray icon toggles the
 overlay between Off and the last visible mode (`last_mode`, which is never
 Off); a right click opens the menu with every setting. Modes: Off, FPS
 only, FPS + graph, Benchmark (FPS, 1% low, frame time, graph), Compact
-(FPS, CPU usage, GPU usage and temperature), Hardware (CPU, GPU and RAM
+(FPS, CPU and GPU usage and temperatures), Hardware (CPU, GPU and RAM
 in detail, no FPS) and Full (everything).
 
 ## Code conventions
@@ -152,8 +203,9 @@ in detail, no FPS) and Full (everything).
 - Prefer small modules with one responsibility. Public items get a doc
   comment that says *what* and *why*, not *how*.
 - Dependencies: every new crate must justify itself. It must not require a
-  runtime DLL, an installer, or a network connection, and should not bloat the
-  binary significantly. `Cargo.lock` is committed (this is a binary crate).
+  runtime DLL or a network connection, and should not bloat the binary
+  significantly. Anything the app needs at runtime ships inside the `.exe`
+  or the setup. `Cargo.lock` is committed (this is a binary crate).
 
 ## Commits and branches
 
@@ -171,7 +223,8 @@ Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
 `chore`, `style`, `revert`.
 
 Scopes (match the module): `overlay`, `layout`, `metrics`, `fps`, `gpu`,
-`process`, `tray`, `config`, `app`, `build`, `deps`.
+`cpu-temp`, `process`, `tray`, `config`, `app`, `installer`, `build`,
+`deps`.
 
 Examples:
 
@@ -194,11 +247,16 @@ Rules:
 ## Build, test, run
 
 ```powershell
-cargo build --release           # -> target/release/larp-hud.exe (portable)
+cargo build --release           # -> target/release/larp-hud.exe
 cargo test                      # unit tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+.\installer\build.ps1           # -> target/installer/larp-hud-setup-<version>.exe
 ```
+
+`build.ps1` needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and
+downloads the PawnIO setup once (hash-checked). CI builds the same setup on
+every push.
 
 Debug builds keep a console window for `println!`/panic output; release
 builds use the Windows GUI subsystem.
@@ -212,23 +270,30 @@ $env:LARP_HUD_DEMO = "1"; cargo run
 
 Manual checks before a release:
 
-- Launch the release `.exe` from a folder with no other files: tray icon
-  appears, overlay shows over the focused window.
+- Run the setup on a clean Windows: it installs PawnIO, the Start menu
+  entry works, the tray icon appears and the overlay shows over the focused
+  window. Re-running it over an older version upgrades in place.
 - Left click on the tray icon hides the overlay and a second one restores
   the previous mode; right click opens the menu; every mode works.
 - Switching focus updates the app name; the overlay follows the focused
   window to another monitor; pinning a monitor in the tray keeps it there.
-- Without admin: FPS shows "admin" and the tray offers a restart; with admin,
-  FPS appears in a DirectX game in borderless mode.
+- Without admin: FPS shows "admin", CPU temperature shows `–` and the tray
+  offers a restart; with admin, FPS appears in a DirectX game in borderless
+  mode and the CPU temperature matches HWiNFO / Ryzen Master (Intel and AMD).
+- Setup with the PawnIO task unticked: everything works except the CPU
+  temperature.
 - Exit from the tray removes the icon and leaves no `larp-hud` process.
+- Uninstall removes the app and its Run value and keeps PawnIO.
 
 ## Known limitations
 
 - Exclusive fullscreen games draw above all desktop windows; the overlay
   needs borderless/windowed mode. This is by design (no injection).
-- FPS needs administrator rights (ETW real-time session).
+- FPS and CPU temperature need administrator rights (ETW real-time session,
+  PawnIO device ACL).
 - Multi-process apps are grouped by executable name; helpers with a
   different name (e.g. a game started by a launcher) are not included.
-- No CPU temperature: reading it needs a kernel driver (see the anti-cheat
-  rules above).
+- CPU temperature needs the PawnIO driver; some anti-cheats may object to
+  it (see the rules above). Supported: Intel with a package sensor (Sandy
+  Bridge and newer) and AMD Zen 1-5. Not supported: older AMD, ARM.
 - Frame-generation (DLSS/FSR FG) FPS is not distinguished from rendered FPS.

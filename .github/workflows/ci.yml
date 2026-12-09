@@ -20,8 +20,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - run: cargo build --release
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build the setup
+        shell: pwsh
+        run: ./installer/build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: larp-hud
-          path: target/release/larp-hud.exe
+          name: larp-hud-setup
+          path: target/installer/larp-hud-setup-*.exe
