@@ -7,7 +7,6 @@ mod fps;
 mod gpu;
 mod pdh;
 mod process;
-mod sensors;
 mod system;
 
 use std::sync::Arc;
@@ -32,8 +31,6 @@ pub struct Snapshot {
     pub fps_available: bool,
     pub gpu: GpuSample,
     pub cpu: CpuSample,
-    /// CPU temperature in Celsius (only while HWiNFO shares its sensors).
-    pub cpu_temperature_c: Option<f32>,
     /// (used, total) physical memory in bytes.
     pub ram: Option<(u64, u64)>,
 }
@@ -101,7 +98,6 @@ fn run(stop: &AtomicBool, interval_ms: &AtomicU64, publish: impl Fn(Snapshot)) {
             fps_available: fps.is_some(),
             gpu: gpu.sample(&app),
             cpu: cpu.as_mut().map(|c| c.sample()).unwrap_or_default(),
-            cpu_temperature_c: sensors::cpu_temperature(),
             ram: system::memory(),
         };
         #[cfg(debug_assertions)]

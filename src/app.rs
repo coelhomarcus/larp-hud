@@ -30,7 +30,6 @@ const CMD_CORNER_BASE: usize = 200;
 const CMD_HIDE_FROM_CAPTURE: usize = 300;
 const CMD_AUTOSTART: usize = 301;
 const CMD_RESTART_ADMIN: usize = 302;
-const CMD_GET_HWINFO: usize = 303;
 const CMD_SYSTEM_WIDE: usize = 304;
 const CMD_EXIT: usize = 399;
 const CMD_OPACITY_BASE: usize = 400;
@@ -38,9 +37,6 @@ const CMD_OPACITY_BASE: usize = 400;
 const CMD_MONITOR_FOLLOW: usize = 500;
 const CMD_ORIENTATION_BASE: usize = 600;
 const MAX_MONITORS: usize = 16;
-
-/// Opened from the tray when the CPU temperature is unavailable.
-const HWINFO_URL: &str = "https://www.hwinfo.com/download/";
 
 /// MFT_RADIOCHECK is typed as a menu *type*; AppendMenuW takes it as a flag.
 const RADIO: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
@@ -268,7 +264,6 @@ impl App {
                     self.quit();
                 }
             }
-            CMD_GET_HWINFO => win::open_url(HWINFO_URL),
             CMD_EXIT => self.quit(),
             _ => {}
         }
@@ -352,10 +347,6 @@ impl App {
             append(menu, MF_STRING | check(win::autostart_enabled()), CMD_AUTOSTART, "Start with Windows");
             if !self.snapshot.fps_available && !win::is_elevated() {
                 append(menu, MF_STRING, CMD_RESTART_ADMIN, "Restart as administrator (enables FPS)");
-            }
-            if self.snapshot.cpu_temperature_c.is_none() {
-                // Windows has no driver-free CPU temperature API; HWiNFO publishes it.
-                append(menu, MF_STRING, CMD_GET_HWINFO, "CPU temperature needs HWiNFO (shared memory)…");
             }
             append(menu, MF_SEPARATOR, 0, "");
             append(menu, MF_STRING, CMD_EXIT, "Exit");

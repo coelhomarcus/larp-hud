@@ -3,7 +3,7 @@
 //!
 //! Usage values (CPU %, GPU %, VRAM, RAM) belong to the focused app, or to
 //! the whole PC when `system_wide` is set; hardware values (clocks,
-//! temperatures, totals) are always system-wide. FPS is always the app's.
+//! temperature, totals) are always system-wide. FPS is always the app's.
 
 use crate::config::{Config, Mode};
 use crate::metrics::Snapshot;
@@ -99,12 +99,6 @@ pub fn build(s: &Snapshot, config: &Config) -> Line {
         Mode::Fps => fps_only(s),
         Mode::Graph => [fps(s), vec![Item::Separator], graph(s)].concat(),
         Mode::Benchmark => benchmark(s),
-        Mode::Temperatures => [
-            temperature_only("CPU", Tone::Cpu, s.cpu_temperature_c),
-            sep(),
-            temperature_only("GPU", Tone::Gpu, s.gpu.temperature_c),
-        ]
-        .concat(),
         Mode::Hardware => [cpu(s, all, true), sep(), gpu(s, all, true), sep(), ram(s, all)].concat(),
         Mode::Compact => {
             [fps(s), vec![Item::Separator], cpu(s, all, false), vec![Item::Separator], gpu(s, all, false)].concat()
@@ -157,10 +151,6 @@ fn benchmark(s: &Snapshot) -> Line {
     line
 }
 
-fn temperature_only(name: &str, tone: Tone, celsius: Option<f32>) -> Line {
-    vec![label(name, tone), value(format!(" {}", int(celsius))), unit("℃")]
-}
-
 /// `1% LOW 38`, empty while FPS is unavailable.
 fn one_percent_low(s: &Snapshot) -> Line {
     match s.fps.as_ref() {
@@ -188,7 +178,6 @@ fn cpu(s: &Snapshot, system_wide: bool, detailed: bool) -> Line {
         let max = s.cpu.max_clock_ghz.map(|m| format!("/↑{m:.2}")).unwrap_or_default();
         line.extend([value(format!("  {clock:.2}{max}")), unit("GHz")]);
     }
-    temperature(&mut line, s.cpu_temperature_c);
     line
 }
 
@@ -251,7 +240,6 @@ mod tests {
             }),
             fps_available: true,
             cpu: CpuSample { total_percent: Some(41.0), clock_ghz: Some(4.18), max_clock_ghz: Some(4.3) },
-            cpu_temperature_c: Some(62.4),
             gpu: GpuSample {
                 process_percent: Some(58.0),
                 total_percent: Some(73.0),
@@ -283,14 +271,14 @@ mod tests {
 
     #[test]
     fn compact_mode() {
-        assert_eq!(app(&sample(), Mode::Compact), "FPS 57  ↓44 ↑69 | CPU 27%  62℃ | GPU 58%  57℃");
+        assert_eq!(app(&sample(), Mode::Compact), "FPS 57  ↓44 ↑69 | CPU 27% | GPU 58%  57℃");
     }
 
     #[test]
     fn full_mode() {
         assert_eq!(
             app(&sample(), Mode::Full),
-            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
@@ -302,15 +290,10 @@ mod tests {
     }
 
     #[test]
-    fn temperatures_mode() {
-        assert_eq!(app(&sample(), Mode::Temperatures), "CPU 62℃ | GPU 57℃");
-    }
-
-    #[test]
     fn hardware_mode() {
         assert_eq!(
             app(&sample(), Mode::Hardware),
-            "CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "CPU 27%  4.18/↑4.30GHz | GPU 58%  2.61GHz  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
@@ -319,15 +302,17 @@ mod tests {
         let config = Config { mode: Mode::Full, system_wide: true, ..Default::default() };
         assert_eq!(
             text(&build(&sample(), &config)),
-            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  2.61GHz  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
+            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 41%  4.18/↑4.30GHz | GPU 73%  2.61GHz  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
         );
     }
 
     #[test]
     fn missing_sensors() {
-        let s = Snapshot { cpu_temperature_c: None, cpu: CpuSample::default(), ..sample() };
-        // Unknown clocks are omitted; unknown temperatures stay visible.
-        assert_eq!(text(&cpu(&s, false, true)), "CPU 27%  –℃");
+        let s =
+            Snapshot { cpu: CpuSample::default(), gpu: GpuSample { temperature_c: None, ..sample().gpu }, ..sample() };
+        // Unknown clocks are omitted; an unknown temperature stays visible.
+        assert_eq!(text(&cpu(&s, false, true)), "CPU 27%");
+        assert_eq!(text(&gpu(&s, false, false)), "GPU 58%  –℃");
     }
 
     #[test]

@@ -116,15 +116,6 @@ pub fn relaunch_elevated() -> bool {
     result.0 as usize > 32
 }
 
-/// Opens a web page in the default browser.
-pub fn open_url(url: &str) {
-    let url = wide(url);
-    // SAFETY: the URL is null-terminated and outlives the call.
-    unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-    }
-}
-
 fn open_run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
     let mut key = HKEY::default();
     // SAFETY: valid predefined root key and static sub-key name.

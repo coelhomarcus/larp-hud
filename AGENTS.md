@@ -39,8 +39,6 @@ Allowed:
 - Performance counters (PDH), `GlobalMemoryStatusEx`, DXGI adapter
   enumeration, `D3DKMTQueryAdapterInfo` (GPU temperature and clock, as Task
   Manager), Toolhelp process snapshots (process names and parents only).
-- Reading sensor data that another tool *publishes* for this purpose, such as
-  HWiNFO's shared memory (`Global\HWiNFO_SENS_SM2`), read-only.
 - **ETW** (Event Tracing for Windows) to observe present events for FPS.
 - A separate, click-through, top-most layered window for drawing.
 
@@ -53,8 +51,8 @@ Forbidden (never add, not even behind a flag):
   process's memory.
 - Keeping long-lived handles to the target process.
 - Kernel drivers, or loading third-party drivers (e.g. WinRing0) for sensors.
-  This is why CPU temperature depends on HWiNFO: Windows exposes no
-  user-mode API for it.
+  This is why there is no CPU temperature: Windows exposes no user-mode API
+  for it (Steam reads it with its own kernel driver).
 - Simulated input or anything that interacts with the game window.
 
 If a feature cannot be built within these rules, it does not ship.
@@ -78,7 +76,6 @@ src/
     ├── process.rs     Foreground pid, app process group, app CPU / RAM
     ├── system.rs      Whole-PC CPU usage, CPU clocks, system RAM
     ├── gpu.rs         GPU utilization + VRAM (PDH), capacity (DXGI), clock + temperature (D3DKMT)
-    ├── sensors.rs     CPU temperature from HWiNFO shared memory
     ├── fps.rs         FPS / frame time / 1% low / per-frame history via ETW present events
     └── demo.rs        Debug-only synthetic data (LARP_HUD_DEMO=1)
 ```
@@ -110,7 +107,6 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
 | App process group | Toolhelp process snapshot | Focused process plus ancestors / descendants with the same executable; app CPU, RAM, GPU and VRAM are summed over them, FPS comes from whichever one presents. |
 | CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
-| CPU temperature | HWiNFO shared memory | Only while HWiNFO runs with "Shared Memory Support". Shown as `–℃` otherwise. |
 | App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |
 | GPU temperature | `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` | WDDM 2.5+ drivers, hottest adapter. |
 | GPU clock | `D3DKMTQueryAdapterInfo(KMTQAITYPE_NODEPERFDATA)`, node 0 | 3D engine core clock, fastest adapter. The adapter `Power` field is not shown: its unit could not be verified. |
@@ -131,10 +127,10 @@ groups one per row instead of separating them with bars.
 
 There are no keyboard shortcuts. A left click on the tray icon toggles the
 overlay between Off and the last visible mode (`last_mode`, which is never
-Off); a right click opens the menu with every setting. Modes: Off, FPS only, FPS + graph, Benchmark
-(FPS, 1% low, frame time, graph), Compact (FPS, CPU usage and
-temperature, GPU usage and temperature), Temperatures, Hardware (CPU,
-GPU and RAM in detail, no FPS) and Full (everything).
+Off); a right click opens the menu with every setting. Modes: Off, FPS
+only, FPS + graph, Benchmark (FPS, 1% low, frame time, graph), Compact
+(FPS, CPU usage, GPU usage and temperature), Hardware (CPU, GPU and RAM
+in detail, no FPS) and Full (everything).
 
 ## Code conventions
 
@@ -206,7 +202,7 @@ cargo fmt --check
 Debug builds keep a console window for `println!`/panic output; release
 builds use the Windows GUI subsystem.
 
-Preview the overlay without a game, admin rights or HWiNFO (debug builds
+Preview the overlay without a game or admin rights (debug builds
 only; the code is compiled out of release builds):
 
 ```powershell
@@ -232,5 +228,6 @@ Manual checks before a release:
 - FPS needs administrator rights (ETW real-time session).
 - Multi-process apps are grouped by executable name; helpers with a
   different name (e.g. a game started by a launcher) are not included.
-- CPU temperature requires HWiNFO with shared memory enabled (see above).
+- No CPU temperature: reading it needs a kernel driver (see the anti-cheat
+  rules above).
 - Frame-generation (DLSS/FSR FG) FPS is not distinguished from rendered FPS.
