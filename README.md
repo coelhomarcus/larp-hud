@@ -14,7 +14,7 @@ of it, and lives in the system tray.
 ## Usage
 
 1. Download `larp-hud.exe` and run it. An icon appears in the system tray.
-2. Press **Ctrl+Shift+F12** (or left-click the tray icon) to cycle modes:
+2. Click the tray icon and pick a **Mode**:
 
    | Mode | Shows |
    | --- | --- |

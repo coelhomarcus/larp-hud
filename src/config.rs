@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// What the overlay shows. Cycled by the hotkey and the tray icon.
+/// What the overlay shows. Picked from the tray menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -22,11 +22,6 @@ pub enum Mode {
 
 impl Mode {
     pub const ALL: [Mode; 5] = [Mode::Off, Mode::Fps, Mode::Graph, Mode::Compact, Mode::Full];
-
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -125,15 +120,6 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mode_cycles_through_all_values() {
-        let mut m = Mode::Off;
-        for expected in [Mode::Fps, Mode::Graph, Mode::Compact, Mode::Full, Mode::Off] {
-            m = m.next();
-            assert_eq!(m, expected);
-        }
-    }
 
     #[test]
     fn partial_file_uses_defaults() {

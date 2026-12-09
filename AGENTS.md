@@ -63,7 +63,7 @@ If a feature cannot be built within these rules, it does not ship.
 ```
 src/
 ├── main.rs            Entry point: single instance, DPI awareness, error box
-├── app.rs             Controller: hidden window, message loop, tray menu, hotkey
+├── app.rs             Controller: hidden window, message loop, tray menu
 ├── config.rs          Config + Mode/Corner enums, load/save next to the exe
 ├── tray.rs            Notification-area icon (Shell_NotifyIconW)
 ├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
@@ -120,7 +120,8 @@ purple), regular light-grey values, small raised units, thin grey separators
 and a green frame graph with min/max labels. Keep it that way; visual changes
 need a screenshot in the PR.
 
-Modes (cycled by hotkey / tray): Off, FPS only, FPS + graph, Compact
+There are no keyboard shortcuts; everything is set from the tray menu
+(left or right click). Modes: Off, FPS only, FPS + graph, Compact
 (FPS, CPU usage and temperature, GPU usage and temperature), Full
 (everything).
 
@@ -205,7 +206,7 @@ Manual checks before a release:
 
 - Launch the release `.exe` from a folder with no other files: tray icon
   appears, overlay shows over the focused window.
-- Hotkey `Ctrl+Shift+F12` and tray left-click cycle the modes.
+- Left and right click on the tray icon open the menu; every mode works.
 - Switching focus updates the app name; the overlay follows the focused
   window to another monitor.
 - Without admin: FPS shows "admin" and the tray offers a restart; with admin,

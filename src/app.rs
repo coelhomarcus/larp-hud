@@ -6,14 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F12};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CHANGEFILTERSTRUCT, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HMENU, MENU_ITEM_FLAGS, MF_CHECKED,
     MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MFT_RADIOCHECK, MSG, MSGFLT_ALLOW, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-    WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -25,8 +24,6 @@ use crate::win;
 
 /// Posted by the sampler thread when a new snapshot is ready.
 const WM_SNAPSHOT: u32 = WM_APP + 2;
-const HOTKEY_CYCLE_MODE: i32 = 1;
-const HOTKEY_LABEL: &str = "Ctrl+Shift+F12";
 
 const CMD_MODE_BASE: usize = 100;
 const CMD_CORNER_BASE: usize = 200;
@@ -96,7 +93,6 @@ pub fn run() -> Result<()> {
                 Some(&mut CHANGEFILTERSTRUCT { cbSize: size_of::<CHANGEFILTERSTRUCT>() as u32, ..Default::default() }),
             );
         }
-        let _ = RegisterHotKey(Some(hwnd), HOTKEY_CYCLE_MODE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F12.0.into());
 
         let config = Config::load();
         let overlay = Overlay::new(instance)?;
@@ -144,7 +140,7 @@ pub fn run() -> Result<()> {
 
 fn tooltip(mode: Mode, app: Option<&str>) -> String {
     let app = app.map(|a| format!("\n{a}")).unwrap_or_default();
-    format!("larp-hud · {}{app}\n{HOTKEY_LABEL} to switch mode", mode.label())
+    format!("larp-hud · {}{app}", mode.label())
 }
 
 /// Runs `f` on the app state; skipped if the state is busy (re-entrant message).
@@ -157,14 +153,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_SNAPSHOT => {
             with_app(App::on_snapshot);
         }
-        WM_HOTKEY if wparam.0 as i32 == HOTKEY_CYCLE_MODE => {
-            with_app(|app| app.set_mode(app.config.mode.next()));
-        }
         WM_TRAY => match lparam.0 as u32 {
-            WM_LBUTTONUP => {
-                with_app(|app| app.set_mode(app.config.mode.next()));
-            }
-            WM_RBUTTONUP => show_menu(hwnd),
+            // Either button opens the menu; there are no shortcuts that change settings.
+            WM_LBUTTONUP | WM_RBUTTONUP => show_menu(hwnd),
             _ => {}
         },
         WM_DESTROY => {
@@ -278,7 +269,7 @@ impl App {
             let title = format!("larp-hud {}", env!("CARGO_PKG_VERSION"));
             append(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &title);
             append(menu, MF_SEPARATOR, 0, "");
-            append(menu, MF_POPUP, modes.0 as usize, &format!("Mode\t{HOTKEY_LABEL}"));
+            append(menu, MF_POPUP, modes.0 as usize, "Mode");
             append(menu, MF_POPUP, corners.0 as usize, "Position");
             append(menu, MF_POPUP, opacities.0 as usize, "Background opacity");
             append(menu, MF_SEPARATOR, 0, "");
