@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 ferrisetw = { version = "1.2.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
 windows-numerics = "0.101.0"
 
 [dependencies.windows]

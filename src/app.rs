@@ -97,7 +97,7 @@ pub fn run() -> Result<()> {
             );
         }
 
-        let config = Config::default();
+        let config = Config::load();
         let overlay = Overlay::new(instance)?;
         overlay.set_hidden_from_capture(config.hide_from_capture);
         let tray = Tray::new(hwnd, instance, &tooltip(config.mode, None));
@@ -217,6 +217,7 @@ impl App {
     }
 
     fn apply_mode(&mut self) {
+        self.config.save();
         self.refresh_tooltip();
         self.redraw();
     }
@@ -267,6 +268,7 @@ impl App {
             CMD_EXIT => self.quit(),
             _ => {}
         }
+        self.config.save();
         self.sampler.set_interval(self.config.update_interval_ms);
     }
 

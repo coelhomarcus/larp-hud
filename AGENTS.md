@@ -15,10 +15,11 @@ log messages. No exceptions.
    required to run. Download, double-click, it works.
    - The C runtime is linked statically (`.cargo/config.toml`).
    - Assets (icon, version info) are embedded at build time (`build.rs`).
-   - **It writes no files.** Settings live in memory for the session and
-     every launch starts from the defaults. Never write a config file, to
-     `%APPDATA%`, the registry (except the opt-in "Start with Windows" Run
-     key) or anywhere else.
+   - It writes exactly one file: the settings, in
+     `%LOCALAPPDATA%\larp-hud\config.toml`, never next to the `.exe`.
+     The registry is touched only for the opt-in "Start with Windows" Run
+     key. A missing, broken or outdated settings file falls back to the
+     defaults (per field) and never stops the app from starting.
 2. **Lives in the system tray.** No main window, no console in release builds.
 3. **Always tracks the focused application** (`GetForegroundWindow`), ignoring
    larp-hud's own windows.
@@ -63,7 +64,7 @@ If a feature cannot be built within these rules, it does not ship.
 src/
 ├── main.rs            Entry point: single instance, DPI awareness, error box
 ├── app.rs             Controller: hidden window, message loop, tray menu
-├── config.rs          In-memory settings + Mode/Corner/Orientation enums
+├── config.rs          Settings (load/save TOML) + Mode/Corner/Orientation enums
 ├── tray.rs            Notification-area icon (Shell_NotifyIconW)
 ├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
 ├── overlay/

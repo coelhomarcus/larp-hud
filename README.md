@@ -3,7 +3,8 @@
 A Steam-style performance overlay for Windows. It shows FPS, CPU, GPU, RAM
 and VRAM for the window in focus, and lives in the system tray.
 
-- **Portable**: one `.exe`, no installer, writes no files.
+- **Portable**: one `.exe`, no installer. Settings are saved to
+  `%LOCALAPPDATA%\larp-hud\config.toml`; delete that folder to reset them.
 - **Follows focus**: always measures the active window.
 - **Anti-cheat safe**: never touches the game; uses the same APIs as Task Manager.
 
