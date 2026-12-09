@@ -149,8 +149,10 @@ begin
     Action.Path := ExpandConstant('{app}\larp-hud.exe');
     Action.Arguments := '--from-task';
     Action.WorkingDirectory := ExpandConstant('{app}');
+    { No user and password: the task runs as the user who installs. They
+      must be Unassigned (VT_EMPTY); the Task Scheduler rejects Null. }
     Service.GetFolder('\').RegisterTaskDefinition(ElevatedTaskName, Definition, TASK_CREATE_OR_UPDATE,
-      Null, Null, TASK_LOGON_INTERACTIVE_TOKEN);
+      Unassigned, Unassigned, TASK_LOGON_INTERACTIVE_TOKEN);
     Log('Registered the scheduled task ' + ElevatedTaskName);
   except
     Log('Could not register the elevated task: ' + GetExceptionMessage);
