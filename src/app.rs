@@ -18,7 +18,7 @@ use windows::core::{PCWSTR, Result, w};
 
 use crate::config::{Config, Corner, Mode, OPACITY_PRESETS};
 use crate::metrics::{SamplerThread, Snapshot};
-use crate::overlay::{Overlay, layout};
+use crate::overlay::{Overlay, layout, monitors};
 use crate::tray::{Tray, WM_TRAY};
 use crate::win;
 
@@ -34,6 +34,9 @@ const CMD_GET_HWINFO: usize = 303;
 const CMD_SYSTEM_WIDE: usize = 304;
 const CMD_EXIT: usize = 399;
 const CMD_OPACITY_BASE: usize = 400;
+/// "Follow focused window"; pinned monitors follow at +1, +2, ...
+const CMD_MONITOR_FOLLOW: usize = 500;
+const MAX_MONITORS: usize = 16;
 
 /// Opened from the tray when the CPU temperature is unavailable.
 const HWINFO_URL: &str = "https://www.hwinfo.com/download/";
@@ -57,6 +60,8 @@ struct App {
     /// Name of the focused app shown in the tray tooltip.
     tracked: Option<String>,
     taskbar_created: u32,
+    /// Device names behind the monitor menu items, captured when the menu opened.
+    menu_monitors: Vec<String>,
 }
 
 /// Creates all windows and runs the message loop until the user exits.
@@ -124,6 +129,7 @@ pub fn run() -> Result<()> {
                 snapshot: Snapshot::default(),
                 tracked: None,
                 taskbar_created,
+                menu_monitors: Vec::new(),
             })
         });
 
@@ -214,6 +220,18 @@ impl App {
                 self.config.save();
                 self.redraw();
             }
+            CMD_MONITOR_FOLLOW => {
+                self.config.monitor = None;
+                self.config.save();
+                self.redraw();
+            }
+            c if (CMD_MONITOR_FOLLOW + 1..=CMD_MONITOR_FOLLOW + MAX_MONITORS).contains(&c) => {
+                if let Some(device) = self.menu_monitors.get(c - CMD_MONITOR_FOLLOW - 1) {
+                    self.config.monitor = Some(device.clone());
+                    self.config.save();
+                    self.redraw();
+                }
+            }
             c if (CMD_OPACITY_BASE..CMD_OPACITY_BASE + OPACITY_PRESETS.len()).contains(&c) => {
                 self.config.background_opacity = OPACITY_PRESETS[c - CMD_OPACITY_BASE];
                 self.config.save();
@@ -249,7 +267,10 @@ impl App {
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 
-    fn build_menu(&self) -> Option<HMENU> {
+    fn build_menu(&mut self) -> Option<HMENU> {
+        let monitors: Vec<_> = monitors::all().into_iter().take(MAX_MONITORS).collect();
+        self.menu_monitors = monitors.iter().map(|m| m.device.clone()).collect();
+        let pinned = self.config.monitor.as_deref();
         // SAFETY: menu handles are destroyed by the caller (submenus with their parent).
         unsafe {
             let menu = CreatePopupMenu().ok()?;
@@ -272,10 +293,25 @@ impl App {
                 append(opacities, MF_STRING | RADIO | checked, CMD_OPACITY_BASE + i, &label);
             }
 
+            let displays = CreatePopupMenu().ok()?;
+            let radio = |on: bool| MF_STRING | RADIO | if on { MF_CHECKED } else { Default::default() };
+            append(displays, radio(pinned.is_none()), CMD_MONITOR_FOLLOW, "Follow focused window");
+            append(displays, MF_SEPARATOR, 0, "");
+            for (i, monitor) in monitors.iter().enumerate() {
+                let on = pinned.is_some_and(|p| p.eq_ignore_ascii_case(&monitor.device));
+                append(displays, radio(on), CMD_MONITOR_FOLLOW + 1 + i, &monitor.label());
+            }
+            if let Some(missing) = pinned.filter(|p| !monitors.iter().any(|m| m.device.eq_ignore_ascii_case(p))) {
+                // The pinned display is gone; the overlay follows focus until it returns.
+                let label = format!("{missing} (disconnected)");
+                append(displays, radio(true) | MF_DISABLED | MF_GRAYED, 0, &label);
+            }
+
             let title = format!("larp-hud {}", env!("CARGO_PKG_VERSION"));
             append(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &title);
             append(menu, MF_SEPARATOR, 0, "");
             append(menu, MF_POPUP, modes.0 as usize, "Mode");
+            append(menu, MF_POPUP, displays.0 as usize, "Monitor");
             append(menu, MF_POPUP, corners.0 as usize, "Position");
             append(menu, MF_POPUP, opacities.0 as usize, "Background opacity");
             append(menu, MF_SEPARATOR, 0, "");

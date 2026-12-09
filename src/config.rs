@@ -77,6 +77,9 @@ pub struct Config {
     /// Show whole-PC usage instead of the focused app's share. FPS always
     /// belongs to the focused app.
     pub system_wide: bool,
+    /// Display to pin the overlay to, by device name (e.g. `\\.\DISPLAY2`).
+    /// `None` follows the focused window across monitors.
+    pub monitor: Option<String>,
 }
 
 impl Default for Config {
@@ -89,6 +92,7 @@ impl Default for Config {
             update_interval_ms: 1000,
             hide_from_capture: false,
             system_wide: false,
+            monitor: None,
         }
     }
 }

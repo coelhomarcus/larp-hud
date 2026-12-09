@@ -69,7 +69,8 @@ src/
 ├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
 ├── overlay/
 │   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer, frame graph
-│   └── layout.rs      Snapshot -> one Steam-style line of items (pure, unit-tested)
+│   ├── layout.rs      Snapshot -> one Steam-style line of items (pure, unit-tested)
+│   └── monitors.rs    Display enumeration for pinning the overlay to a monitor
 └── metrics/
     ├── mod.rs         Snapshot type + sampler thread
     ├── pdh.rs         RAII wrapper over performance counters
@@ -211,7 +212,7 @@ Manual checks before a release:
   appears, overlay shows over the focused window.
 - Left and right click on the tray icon open the menu; every mode works.
 - Switching focus updates the app name; the overlay follows the focused
-  window to another monitor.
+  window to another monitor; pinning a monitor in the tray keeps it there.
 - Without admin: FPS shows "admin" and the tray offers a restart; with admin,
   FPS appears in a DirectX game in borderless mode.
 - Exit from the tray removes the icon and leaves no `larp-hud` process.

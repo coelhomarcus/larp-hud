@@ -10,6 +10,7 @@
 //! desktop window, so the overlay cannot appear there (use borderless mode).
 
 pub mod layout;
+pub mod monitors;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -28,7 +29,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, SelectObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -229,14 +230,19 @@ impl Overlay {
         }
     }
 
-    /// Draws `line` in a corner of the monitor that contains `anchor_hwnd`.
+    /// Draws `line` in a corner of the configured monitor, or of the one
+    /// that contains `anchor_hwnd` when following the focused window.
     pub fn show(&mut self, line: &Line, config: &Config, anchor_hwnd: isize) -> Result<()> {
         if line.is_empty() {
             self.hide();
             return Ok(());
         }
 
-        let (monitor, scale) = monitor_area(HWND(anchor_hwnd as _));
+        let pinned = config.monitor.as_deref().and_then(monitors::find).map(|m| m.handle);
+        // SAFETY: MonitorFromWindow accepts any (even stale) window handle.
+        let handle =
+            pinned.unwrap_or_else(|| unsafe { MonitorFromWindow(HWND(anchor_hwnd as _), MONITOR_DEFAULTTOPRIMARY) });
+        let (monitor, scale) = monitor_area(handle);
         let size = (config.font_size * scale).round();
         self.ensure_fonts(size)?;
         let fonts = self.fonts.as_ref().expect("fonts were just created");
@@ -505,10 +511,9 @@ fn bucket_min(points: &[f32], buckets: usize) -> Vec<f32> {
 
 /// Full monitor rectangle (games cover the taskbar) and DPI scale for the
 /// monitor containing `hwnd` (primary monitor if none).
-fn monitor_area(hwnd: HWND) -> (RECT, f32) {
+fn monitor_area(monitor: HMONITOR) -> (RECT, f32) {
     // SAFETY: monitor queries with out-pointers to stack values.
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(monitor, &mut info);
         let (mut dpi_x, mut dpi_y) = (96u32, 96u32);

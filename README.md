@@ -31,7 +31,8 @@ of it, and lives in the system tray.
    - Tick **Whole PC usage** in the tray menu to show CPU, GPU, VRAM and RAM
      for the entire machine instead. FPS always belongs to the focused app.
 
-3. The tray menu also has position (any screen corner), background opacity,
+3. The tray menu also has **Monitor** (follow the focused window, or pin the
+   overlay to one display), position (any screen corner), background opacity,
    "Hide from screen capture", "Start with Windows" and Exit.
 
 ### CPU temperature needs HWiNFO
@@ -68,6 +69,7 @@ background_opacity = 0.9    # 0.0 - 1.0 (also in the tray menu)
 update_interval_ms = 1000   # 250 - 5000
 hide_from_capture = false   # hide the overlay from screenshots and streams
 system_wide = false         # whole-PC usage instead of the focused app
+# monitor = '\\.\DISPLAY2'  # pin to a display; omit to follow the focused window
 ```
 
 ## How it works
