@@ -16,7 +16,14 @@ pub fn fill(snapshot: &mut Snapshot, tick: u32) {
         })
         .collect();
     snapshot.fps_available = true;
-    snapshot.fps = Some(FpsSample { fps: 143.0, frame_time_ms: 6.99, low: 121.0, high: 165.0, frame_fps });
+    snapshot.fps = Some(FpsSample {
+        fps: 143.0,
+        frame_time_ms: 6.99,
+        low: 121.0,
+        high: 165.0,
+        one_percent_low: Some(98.0),
+        frame_fps,
+    });
     snapshot.cpu_temperature_c.get_or_insert(61.0);
     snapshot.gpu.temperature_c.get_or_insert(57.0);
 }

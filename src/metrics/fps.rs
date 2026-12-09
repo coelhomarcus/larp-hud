@@ -56,6 +56,9 @@ const FORGET_TICKS: i64 = 10 * TICKS_PER_SEC;
 const STALE_TICKS: i64 = 2 * TICKS_PER_SEC;
 /// Window used for the min / max readout.
 const RANGE_WINDOW: Duration = Duration::from_secs(10);
+/// Frames considered for the 1% low.
+const LOW_WINDOW_TICKS: i64 = 10 * TICKS_PER_SEC;
+const TICKS_PER_MS: f64 = 10_000.0;
 
 /// Present timestamps per process.
 type PresentMap = HashMap<u32, VecDeque<i64>>;
@@ -81,6 +84,10 @@ pub struct FpsSample {
     /// Lowest and highest FPS seen for this process over the last few seconds.
     pub low: f32,
     pub high: f32,
+    /// 1% low: the frame rate that 99% of the frames of the last 10 seconds
+    /// beat (1000 / 99th-percentile frame time). Captures stutter that the
+    /// average hides.
+    pub one_percent_low: Option<f32>,
     /// Instantaneous FPS of every recent frame (1000 / frame time), oldest
     /// first. Drives the frame graph.
     pub frame_fps: Vec<f32>,
@@ -91,6 +98,47 @@ pub struct FpsTracker {
     presents: SharedPresents,
     history_pid: u32,
     history: VecDeque<(Instant, f32)>,
+    frames: FrameLog,
+}
+
+/// Frame times of the tracked process over the last [`LOW_WINDOW_TICKS`].
+#[derive(Default)]
+struct FrameLog {
+    /// (present timestamp, frame time in ms), oldest first.
+    frames: VecDeque<(i64, f32)>,
+}
+
+impl FrameLog {
+    /// Appends the frames presented after the newest one already logged.
+    fn extend(&mut self, presents: &VecDeque<i64>) {
+        let after = self.frames.back().map_or(i64::MIN, |&(t, _)| t);
+        for (&a, &b) in presents.iter().zip(presents.iter().skip(1)) {
+            if b > after && b > a {
+                self.frames.push_back((b, ((b - a) as f64 / TICKS_PER_MS) as f32));
+            }
+        }
+        if let Some(&(last, _)) = self.frames.back() {
+            while self.frames.front().is_some_and(|&(t, _)| last - t > LOW_WINDOW_TICKS) {
+                self.frames.pop_front();
+            }
+        }
+    }
+
+    fn one_percent_low(&self) -> Option<f32> {
+        one_percent_low(self.frames.iter().map(|&(_, ms)| ms).collect())
+    }
+}
+
+/// 1000 / 99th-percentile frame time.
+fn one_percent_low(mut frame_times_ms: Vec<f32>) -> Option<f32> {
+    if frame_times_ms.len() < 2 {
+        return None;
+    }
+    frame_times_ms.sort_by(f32::total_cmp);
+    // Nearest rank: the ceil(1% of n)-th slowest frame.
+    let n = frame_times_ms.len();
+    let worst = frame_times_ms[n - n.div_ceil(100)];
+    (worst > 0.0).then(|| 1000.0 / worst)
 }
 
 impl FpsTracker {
@@ -99,7 +147,7 @@ impl FpsTracker {
         let presents: SharedPresents = Arc::default();
         // If the kernel provider cannot be enabled, Direct3D FPS still works.
         let trace = Self::start_session(&presents, true).or_else(|_| Self::start_session(&presents, false))?;
-        Ok(Self { _trace: trace, presents, history_pid: 0, history: VecDeque::new() })
+        Ok(Self { _trace: trace, presents, history_pid: 0, history: VecDeque::new(), frames: FrameLog::default() })
     }
 
     fn start_session(presents: &SharedPresents, with_kernel: bool) -> Result<UserTrace, String> {
@@ -146,6 +194,11 @@ impl FpsTracker {
     /// Frame statistics for `pid`, or `None` if it has not presented any frames.
     pub fn sample(&mut self, pid: u32) -> Option<FpsSample> {
         let now = now_ticks();
+        if self.history_pid != pid {
+            self.history_pid = pid;
+            self.history.clear();
+            self.frames = FrameLog::default();
+        }
         let (fps, frame_time_ms, frame_fps) = {
             let mut guard = self.presents.lock().ok()?;
             let all = &mut *guard;
@@ -155,13 +208,10 @@ impl FpsTracker {
             let presents = pick_source(all, pid, now)?;
             let (fps, frame_time_ms) = compute_rate(presents, now)?;
             let frame_fps = if fps > 0.0 { frame_rates(presents) } else { Vec::new() };
+            self.frames.extend(presents);
             (fps, frame_time_ms, frame_fps)
         };
 
-        if self.history_pid != pid {
-            self.history_pid = pid;
-            self.history.clear();
-        }
         let instant = Instant::now();
         self.history.push_back((instant, fps));
         while self.history.front().is_some_and(|(t, _)| instant.duration_since(*t) > RANGE_WINDOW) {
@@ -170,7 +220,8 @@ impl FpsTracker {
         let low = self.history.iter().map(|(_, f)| *f).fold(f32::MAX, f32::min);
         let high = self.history.iter().map(|(_, f)| *f).fold(0.0, f32::max);
 
-        Some(FpsSample { fps, frame_time_ms, low, high, frame_fps })
+        let one_percent_low = self.frames.one_percent_low();
+        Some(FpsSample { fps, frame_time_ms, low, high, one_percent_low, frame_fps })
     }
 }
 
@@ -300,5 +351,36 @@ mod tests {
     fn single_frame_has_no_rate() {
         let q = frames(60, 1);
         assert_eq!(compute_rate(&q, *q.back().unwrap()), None);
+    }
+
+    #[test]
+    fn one_percent_low_uses_the_99th_percentile() {
+        // 198 smooth frames at 10 ms and two 50 ms hitches: 1% of 200 = 2 frames.
+        let mut times = vec![10.0; 198];
+        times.extend([50.0, 50.0]);
+        assert_eq!(one_percent_low(times), Some(20.0));
+        assert_eq!(one_percent_low(vec![10.0; 100]), Some(100.0));
+        assert_eq!(one_percent_low(vec![10.0]), None);
+    }
+
+    #[test]
+    fn frame_log_appends_only_new_frames() {
+        let mut log = FrameLog::default();
+        let q = frames(100, 50);
+        log.extend(&q);
+        log.extend(&q);
+        assert_eq!(log.frames.len(), 49);
+        let more = frames(100, 60);
+        log.extend(&more);
+        assert_eq!(log.frames.len(), 59);
+        assert!((log.one_percent_low().unwrap() - 100.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn frame_log_keeps_ten_seconds() {
+        let mut log = FrameLog::default();
+        log.extend(&frames(10, 150));
+        let span = log.frames.back().unwrap().0 - log.frames.front().unwrap().0;
+        assert!(span <= LOW_WINDOW_TICKS);
     }
 }

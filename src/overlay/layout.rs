@@ -102,6 +102,7 @@ pub fn build(s: &Snapshot, config: &Config) -> Line {
         }
         Mode::Full => [
             fps(s),
+            one_percent_low(s),
             vec![Item::Separator],
             graph(s),
             vec![Item::Separator],
@@ -134,6 +135,16 @@ fn fps(s: &Snapshot) -> Line {
         None => line.push(value(format!(" {MISSING}"))),
     }
     line
+}
+
+/// `1% LOW 38`, empty while FPS is unavailable.
+fn one_percent_low(s: &Snapshot) -> Line {
+    match s.fps.as_ref() {
+        Some(f) if s.fps_available && f.fps > 0.0 => {
+            vec![value("  "), unit("1% LOW"), value(format!(" {}", int(f.one_percent_low)))]
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn graph(s: &Snapshot) -> Line {
@@ -207,6 +218,7 @@ mod tests {
                 frame_time_ms: 17.5,
                 low: 44.0,
                 high: 69.0,
+                one_percent_low: Some(38.4),
                 frame_fps: vec![60.0, 30.0, 190.0],
             }),
             fps_available: true,
@@ -249,7 +261,7 @@ mod tests {
     fn full_mode() {
         assert_eq!(
             app(&sample(), Mode::Full),
-            "FPS 57  ↓44 ↑69 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 
@@ -258,7 +270,7 @@ mod tests {
         let config = Config { mode: Mode::Full, system_wide: true, ..Default::default() };
         assert_eq!(
             text(&build(&sample(), &config)),
-            "FPS 57  ↓44 ↑69 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
+            "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 41%  4.18/↑4.30GHz  62℃ | GPU 73%  57℃  15.0/16.0GB | RAM 14.0/32.0GB"
         );
     }
 

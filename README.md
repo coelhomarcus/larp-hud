@@ -22,9 +22,11 @@ of it, and lives in the system tray.
    | FPS only | `143` |
    | FPS + graph | `FPS 64 ↓56 ↑69 │ frame graph` |
    | Compact | `FPS 65 ↓59 ↑69 │ CPU 28% 61℃ │ GPU 60% 57℃` |
-   | Full | `FPS 57 ↓44 ↑69 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
+   | Full | `FPS 57 ↓44 ↑69 1% LOW 38 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
 
    - `↓` / `↑`: lowest / highest FPS over the last 10 seconds.
+   - `1% LOW`: the frame rate 99% of the frames of the last 10 seconds beat;
+     it drops on stutter even when the average looks fine.
    - `CPU 27%`: the app's share of the whole CPU, like Task Manager.
    - GPU %, VRAM and RAM belong to the focused app; clocks, temperatures and
      totals are system-wide.

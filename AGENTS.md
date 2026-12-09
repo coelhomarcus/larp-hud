@@ -104,6 +104,7 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | Metric | Source | Notes |
 | --- | --- | --- |
 | FPS, frame time, min/max | ETW: Microsoft-Windows-DXGI (ids 42, 55) and Microsoft-Windows-D3D9 (id 1) per process; fallback Microsoft-Windows-DxgKrnl `Present_Info` (id 184, keyword `Present`) for OpenGL, Vulkan and other APIs | Requires admin or "Performance Log Users". Runtime and kernel events are never mixed for one process. |
+| 1% low | Same ETW events | 1000 / nearest-rank 99th-percentile frame time over the last 10 s. |
 | Frame graph | Same ETW events | Instantaneous FPS per frame; red = below 70% of the median. |
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
 | CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
