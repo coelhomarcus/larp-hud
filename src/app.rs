@@ -1,0 +1,294 @@
+//! Application controller: owns the hidden message window, the tray icon, the
+//! overlay and the sampler thread, and routes Win32 messages between them.
+
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F12};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CHANGEFILTERSTRUCT, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HMENU, MENU_ITEM_FLAGS, MF_CHECKED,
+    MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MFT_RADIOCHECK, MSG, MSGFLT_ALLOW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+};
+use windows::core::{PCWSTR, Result, w};
+
+use crate::config::{Config, Corner, Mode};
+use crate::metrics::{SamplerThread, Snapshot};
+use crate::overlay::{Overlay, layout};
+use crate::tray::{Tray, WM_TRAY};
+use crate::win;
+
+/// Posted by the sampler thread when a new snapshot is ready.
+const WM_SNAPSHOT: u32 = WM_APP + 2;
+const HOTKEY_CYCLE_MODE: i32 = 1;
+const HOTKEY_LABEL: &str = "Ctrl+Shift+F12";
+
+const CMD_MODE_BASE: usize = 100;
+const CMD_CORNER_BASE: usize = 200;
+const CMD_HIDE_FROM_CAPTURE: usize = 300;
+const CMD_AUTOSTART: usize = 301;
+const CMD_RESTART_ADMIN: usize = 302;
+const CMD_EXIT: usize = 399;
+
+/// MFT_RADIOCHECK is typed as a menu *type*; AppendMenuW takes it as a flag.
+const RADIO: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
+
+thread_local! {
+    /// UI-thread state. Accessed only from the window procedure.
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+struct App {
+    hwnd: HWND,
+    config: Config,
+    overlay: Overlay,
+    tray: Tray,
+    sampler: SamplerThread,
+    latest: Arc<Mutex<Option<Snapshot>>>,
+    snapshot: Snapshot,
+    taskbar_created: u32,
+}
+
+/// Creates all windows and runs the message loop until the user exits.
+pub fn run() -> Result<()> {
+    // SAFETY: Win32 window creation and message loop on the UI thread.
+    unsafe {
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = w!("larp-hud-controller");
+        let wc =
+            WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance, lpszClassName: class, ..Default::default() };
+        RegisterClassW(&wc);
+        // A hidden top-level window (not message-only) so the tray menu can take focus.
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("larp-hud"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        // When elevated, let Explorer (lower integrity) still reach our window.
+        for msg in [taskbar_created, WM_TRAY] {
+            let _ = ChangeWindowMessageFilterEx(
+                hwnd,
+                msg,
+                MSGFLT_ALLOW,
+                Some(&mut CHANGEFILTERSTRUCT { cbSize: size_of::<CHANGEFILTERSTRUCT>() as u32, ..Default::default() }),
+            );
+        }
+        let _ = RegisterHotKey(Some(hwnd), HOTKEY_CYCLE_MODE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F12.0.into());
+
+        let config = Config::load();
+        let overlay = Overlay::new(instance)?;
+        overlay.set_hidden_from_capture(config.hide_from_capture);
+        let tray = Tray::new(hwnd, instance, &tooltip(config.mode));
+
+        let latest: Arc<Mutex<Option<Snapshot>>> = Arc::default();
+        let sampler = {
+            let latest = Arc::clone(&latest);
+            let target = hwnd.0 as isize;
+            SamplerThread::spawn(config.update_interval_ms, move |snapshot| {
+                if let Ok(mut slot) = latest.lock() {
+                    *slot = Some(snapshot);
+                }
+                // SAFETY: posting to a window owned by the UI thread is thread-safe.
+                let _ = PostMessageW(Some(HWND(target as _)), WM_SNAPSHOT, WPARAM(0), LPARAM(0));
+            })
+        };
+
+        APP.with_borrow_mut(|app| {
+            *app = Some(App {
+                hwnd,
+                config,
+                overlay,
+                tray,
+                sampler,
+                latest,
+                snapshot: Snapshot::default(),
+                taskbar_created,
+            })
+        });
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        // Drop order: sampler (stops ETW), then tray icon and overlay window.
+        APP.with_borrow_mut(|app| drop(app.take()));
+    }
+    Ok(())
+}
+
+fn tooltip(mode: Mode) -> String {
+    format!("larp-hud · {}\n{HOTKEY_LABEL} to switch mode", mode.label())
+}
+
+/// Runs `f` on the app state; skipped if the state is busy (re-entrant message).
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_SNAPSHOT => {
+            with_app(App::on_snapshot);
+        }
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_CYCLE_MODE => {
+            with_app(|app| app.set_mode(app.config.mode.next()));
+        }
+        WM_TRAY => match lparam.0 as u32 {
+            WM_LBUTTONUP => {
+                with_app(|app| app.set_mode(app.config.mode.next()));
+            }
+            WM_RBUTTONUP => show_menu(hwnd),
+            _ => {}
+        },
+        WM_DESTROY => {
+            // SAFETY: ends the message loop of this thread.
+            unsafe { PostQuitMessage(0) };
+        }
+        _ => {
+            let is_taskbar_created = with_app(|app| app.taskbar_created == msg && msg != 0).unwrap_or(false);
+            if is_taskbar_created {
+                with_app(|app| app.tray.add());
+            }
+        }
+    }
+    // SAFETY: forwarding the unmodified message to the default handler.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+impl App {
+    fn on_snapshot(&mut self) {
+        let Some(snapshot) = self.latest.lock().ok().and_then(|mut s| s.take()) else { return };
+        self.snapshot = snapshot;
+        self.redraw();
+    }
+
+    fn redraw(&mut self) {
+        let lines = layout::build(&self.snapshot, self.config.mode);
+        if self.overlay.show(&lines, &self.config, self.snapshot.foreground_hwnd).is_err() {
+            self.overlay.hide();
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.config.mode = mode;
+        self.config.save();
+        self.tray.set_tooltip(&tooltip(mode));
+        self.redraw();
+    }
+
+    fn apply(&mut self, command: usize) {
+        match command {
+            c if (CMD_MODE_BASE..CMD_MODE_BASE + Mode::ALL.len()).contains(&c) => {
+                self.set_mode(Mode::ALL[c - CMD_MODE_BASE]);
+            }
+            c if (CMD_CORNER_BASE..CMD_CORNER_BASE + Corner::ALL.len()).contains(&c) => {
+                self.config.corner = Corner::ALL[c - CMD_CORNER_BASE];
+                self.config.save();
+                self.redraw();
+            }
+            CMD_HIDE_FROM_CAPTURE => {
+                self.config.hide_from_capture = !self.config.hide_from_capture;
+                self.overlay.set_hidden_from_capture(self.config.hide_from_capture);
+                self.config.save();
+            }
+            CMD_AUTOSTART => {
+                win::set_autostart(!win::autostart_enabled());
+            }
+            CMD_RESTART_ADMIN => {
+                if win::relaunch_elevated() {
+                    self.quit();
+                }
+            }
+            CMD_EXIT => self.quit(),
+            _ => {}
+        }
+        self.sampler.set_interval(self.config.update_interval_ms);
+    }
+
+    fn quit(&self) {
+        // SAFETY: our own window; WM_DESTROY then ends the message loop.
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+
+    fn build_menu(&self) -> Option<HMENU> {
+        // SAFETY: menu handles are destroyed by the caller (submenus with their parent).
+        unsafe {
+            let menu = CreatePopupMenu().ok()?;
+            let modes = CreatePopupMenu().ok()?;
+            for (i, mode) in Mode::ALL.iter().enumerate() {
+                let checked = if *mode == self.config.mode { MF_CHECKED } else { Default::default() };
+                append(modes, MF_STRING | RADIO | checked, CMD_MODE_BASE + i, mode.label());
+            }
+            let corners = CreatePopupMenu().ok()?;
+            for (i, corner) in Corner::ALL.iter().enumerate() {
+                let checked = if *corner == self.config.corner { MF_CHECKED } else { Default::default() };
+                append(corners, MF_STRING | RADIO | checked, CMD_CORNER_BASE + i, corner.label());
+            }
+
+            let title = format!("larp-hud {}", env!("CARGO_PKG_VERSION"));
+            append(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, &title);
+            append(menu, MF_SEPARATOR, 0, "");
+            append(menu, MF_POPUP, modes.0 as usize, &format!("Mode\t{HOTKEY_LABEL}"));
+            append(menu, MF_POPUP, corners.0 as usize, "Position");
+            append(menu, MF_SEPARATOR, 0, "");
+            let check = |on: bool| if on { MF_CHECKED } else { Default::default() };
+            append(
+                menu,
+                MF_STRING | check(self.config.hide_from_capture),
+                CMD_HIDE_FROM_CAPTURE,
+                "Hide from screen capture",
+            );
+            append(menu, MF_STRING | check(win::autostart_enabled()), CMD_AUTOSTART, "Start with Windows");
+            if !self.snapshot.fps_available && !win::is_elevated() {
+                append(menu, MF_STRING, CMD_RESTART_ADMIN, "Restart as administrator (enables FPS)");
+            }
+            append(menu, MF_SEPARATOR, 0, "");
+            append(menu, MF_STRING, CMD_EXIT, "Exit");
+            Some(menu)
+        }
+    }
+}
+
+fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {
+    let text = win::wide(text);
+    // SAFETY: text is null-terminated and outlives the call (the menu copies it).
+    let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr())) };
+}
+
+/// Shows the tray menu. The app state is not borrowed while the menu's modal
+/// loop runs, so snapshots keep being processed underneath it.
+fn show_menu(hwnd: HWND) {
+    let Some(menu) = with_app(|app| app.build_menu()).flatten() else { return };
+    // SAFETY: standard tray-menu sequence (foreground, track, WM_NULL) on our window.
+    let command = unsafe {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let _ = SetForegroundWindow(hwnd);
+        let command =
+            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, cursor.x, cursor.y, None, hwnd, None);
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        command.0 as usize
+    };
+    if command != 0 {
+        with_app(|app| app.apply(command));
+    }
+}

@@ -1,0 +1,195 @@
+# AGENTS.md
+
+Guidance for humans and AI agents working on **larp-hud**, a performance
+overlay for Windows written in Rust. Read this before changing anything.
+
+## Language
+
+**Everything is written in English**: code, identifiers, comments, docs,
+commit messages, branch names, PR titles and descriptions, issues, UI text and
+log messages. No exceptions.
+
+## Product constraints (do not break)
+
+1. **One portable `.exe`.** No installer, no runtime DLLs, no extra files
+   required to run. Download, double-click, it works.
+   - The C runtime is linked statically (`.cargo/config.toml`).
+   - Assets (icon, version info) are embedded at build time (`build.rs`).
+   - Settings live in `larp-hud.toml` **next to the executable**. Never write
+     to `%APPDATA%`, the registry (except the opt-in "Start with Windows" Run
+     key) or anywhere else.
+   - Missing or unwritable config must never be fatal: fall back to defaults.
+2. **Lives in the system tray.** No main window, no console in release builds.
+3. **Always tracks the focused application** (`GetForegroundWindow`), ignoring
+   larp-hud's own windows.
+4. **Must never interfere with anti-cheat.** See the next section; this is the
+   most important rule in the project.
+5. **Windows only** (Windows 10 1809+ / Windows 11, x86_64 and aarch64).
+
+## Anti-cheat safety rules
+
+Anti-cheat software (EAC, BattlEye, Vanguard, FACEIT, etc.) flags programs
+that touch the game process. larp-hud only observes the system from the
+outside, the same way Task Manager and PresentMon do.
+
+Allowed:
+
+- `OpenProcess` with **`PROCESS_QUERY_LIMITED_INFORMATION` only**, closed
+  immediately after use (see `LimitedHandle` in `src/metrics/process.rs`).
+- Performance counters (PDH), `GetSystemTimes`, `GlobalMemoryStatusEx`, DXGI
+  adapter enumeration.
+- **ETW** (Event Tracing for Windows) to observe present events for FPS.
+- A separate, click-through, top-most layered window for drawing.
+
+Forbidden (never add, not even behind a flag):
+
+- DLL injection, `CreateRemoteThread`, `SetWindowsHookEx` into other processes,
+  hooking `Present`/`SwapBuffers`, or any graphics API interception.
+- `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_VM_OPERATION`,
+  `PROCESS_ALL_ACCESS`, `PROCESS_DUP_HANDLE`, or reading/writing another
+  process's memory.
+- Keeping long-lived handles to the target process.
+- Kernel drivers, or loading third-party drivers (e.g. WinRing0) for sensors.
+- Simulated input or anything that interacts with the game window.
+
+If a feature cannot be built within these rules, it does not ship.
+
+## Architecture
+
+```
+src/
+├── main.rs            Entry point: single instance, DPI awareness, error box
+├── app.rs             Controller: hidden window, message loop, tray menu, hotkey
+├── config.rs          Config + Mode/Corner enums, load/save next to the exe
+├── tray.rs            Notification-area icon (Shell_NotifyIconW)
+├── win.rs             Win32 helpers: UTF-16, single-instance mutex, elevation, autostart
+├── overlay/
+│   ├── mod.rs         Layered window + Direct2D/DirectWrite renderer
+│   └── layout.rs      Snapshot -> styled text lines (pure, unit-tested)
+└── metrics/
+    ├── mod.rs         Snapshot type + sampler thread
+    ├── process.rs     Foreground pid, per-process CPU / RAM
+    ├── system.rs      System CPU / RAM
+    ├── gpu.rs         GPU utilization + VRAM via PDH, VRAM capacity via DXGI
+    └── fps.rs         FPS / frame time via ETW present events
+```
+
+### Threading model
+
+- **UI thread** (`app::run`): owns every window, the tray icon and the
+  overlay. App state lives in a `thread_local!` `RefCell` accessed only from
+  the window procedure through `with_app` (uses `try_borrow_mut`).
+  Never hold that borrow across a modal loop (`TrackPopupMenu`, `MessageBox`)
+  because messages are re-dispatched inside it.
+- **Sampler thread** (`metrics::SamplerThread`): collects all metrics every
+  `update_interval_ms`, stores the newest `Snapshot` in an
+  `Arc<Mutex<Option<Snapshot>>>` and posts `WM_SNAPSHOT` to the controller
+  window. PDH and ETW objects are created and dropped on this thread.
+- **ETW thread** (spawned by `ferrisetw`): records present timestamps per
+  process into a shared map. Keep its callback tiny and allocation-light.
+
+Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
+`metrics` and `layout` must not depend on UI code.
+
+### How each metric is measured
+
+| Metric | Source | Notes |
+| --- | --- | --- |
+| FPS, frame time, min/max | ETW: Microsoft-Windows-DXGI (ids 42, 55), Microsoft-Windows-D3D9 (id 1) | Requires admin or "Performance Log Users". Vulkan/OpenGL titles not yet covered. |
+| App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
+| App RAM | `GetProcessMemoryInfo` working set | |
+| App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. |
+| System CPU | `GetSystemTimes` | |
+| System RAM | `GlobalMemoryStatusEx` | |
+| System GPU %, VRAM | PDH `GPU Engine`, `GPU Adapter Memory` + DXGI | Capacity sums hardware adapters. |
+
+## Code conventions
+
+- Rust 2024 edition, stable toolchain. Use the `windows` crate for Win32; do
+  not add `winapi` or C/C++ code.
+- `cargo fmt` (config in `rustfmt.toml`, 120 columns) and
+  `cargo clippy --all-targets -- -D warnings` must pass.
+- **Every `unsafe` block gets a `// SAFETY:` comment** explaining why it is
+  sound. Keep unsafe blocks as small as practical.
+- Wrap every Win32 resource (handles, GDI objects, menus, PDH queries) in an
+  owner type that releases it in `Drop`.
+- No `unwrap()`/`expect()` on runtime data (Win32 results, files, counters).
+  Degrade gracefully: a missing metric shows `–`, it never crashes the app.
+  `expect` is acceptable only for true programmer invariants.
+- Keep the UI thread fast: no blocking I/O or counter queries in `wndproc`.
+- Put pure logic (parsing, formatting, math) in functions without Win32 calls
+  and unit-test it in a `#[cfg(test)] mod tests` in the same file.
+- Prefer small modules with one responsibility. Public items get a doc
+  comment that says *what* and *why*, not *how*.
+- Dependencies: every new crate must justify itself. It must not require a
+  runtime DLL, an installer, or a network connection, and should not bloat the
+  binary significantly. `Cargo.lock` is committed (this is a binary crate).
+
+## Commits and branches
+
+Use **[Conventional Commits](https://www.conventionalcommits.org/)**:
+
+```
+<type>(<optional scope>): <imperative summary, lowercase, no period>
+
+<optional body: what and why, wrapped at 72 columns>
+
+<optional footer: BREAKING CHANGE: ..., Closes #123>
+```
+
+Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
+`chore`, `style`, `revert`.
+
+Scopes (match the module): `overlay`, `layout`, `metrics`, `fps`, `gpu`,
+`process`, `tray`, `config`, `app`, `build`, `deps`.
+
+Examples:
+
+```
+feat(fps): track Vulkan presents through DxgKrnl events
+fix(gpu): ignore software adapters when summing VRAM
+perf(metrics): reuse the PDH buffer between samples
+docs: explain why FPS needs administrator rights
+```
+
+Rules:
+
+- One logical change per commit; the build and tests pass at every commit.
+- Summary line at most 72 characters, imperative mood ("add", not "added").
+- Breaking changes (config format, hotkeys, behavior) use `!` after the type
+  or a `BREAKING CHANGE:` footer.
+- Branch names: `<type>/<short-description>`, e.g. `feat/vulkan-fps`.
+- `main` must always build. Work on branches and merge through pull requests.
+
+## Build, test, run
+
+```powershell
+cargo build --release           # -> target/release/larp-hud.exe (portable)
+cargo test                      # unit tests
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Debug builds keep a console window for `println!`/panic output; release
+builds use the Windows GUI subsystem.
+
+Manual checks before a release:
+
+- Launch the release `.exe` from a folder with no other files: tray icon
+  appears, overlay shows over the focused window.
+- Hotkey `Ctrl+Shift+F12` and tray left-click cycle the modes.
+- Switching focus updates the app name; the overlay follows the focused
+  window to another monitor.
+- Without admin: FPS shows "admin" and the tray offers a restart; with admin,
+  FPS appears in a DirectX game in borderless mode.
+- Exit from the tray removes the icon and leaves no `larp-hud` process.
+
+## Known limitations
+
+- Exclusive fullscreen games draw above all desktop windows; the overlay
+  needs borderless/windowed mode. This is by design (no injection).
+- FPS needs administrator rights (ETW real-time session).
+- FPS currently covers Direct3D 9-12 games; Vulkan and OpenGL titles that do
+  not present through DXGI show `–`.
+- Metrics are per process; multi-process apps (browsers, some launchers)
+  only show the process that owns the focused window.

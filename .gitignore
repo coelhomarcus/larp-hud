@@ -1,0 +1,4 @@
+/target
+
+# Runtime config written next to the executable
+larp-hud.toml
