@@ -102,7 +102,7 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 
 | Metric | Source | Notes |
 | --- | --- | --- |
-| FPS, frame time, min/max | ETW: Microsoft-Windows-DXGI (ids 42, 55), Microsoft-Windows-D3D9 (id 1) | Requires admin or "Performance Log Users". Vulkan/OpenGL titles not yet covered. |
+| FPS, frame time, min/max | ETW: Microsoft-Windows-DXGI (ids 42, 55) and Microsoft-Windows-D3D9 (id 1) per process; fallback Microsoft-Windows-DxgKrnl `Present_Info` (id 184, keyword `Present`) for OpenGL, Vulkan and other APIs | Requires admin or "Performance Log Users". Runtime and kernel events are never mixed for one process. |
 | Frame graph | Same ETW events | Instantaneous FPS per frame; red = below 70% of the median. |
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
 | Busiest core `↑%` | PDH `Processor Information(*)\% Processor Utility` | Relative to base clock, exceeds 100% while boosting. |
@@ -167,7 +167,7 @@ Scopes (match the module): `overlay`, `layout`, `metrics`, `fps`, `gpu`,
 Examples:
 
 ```
-feat(fps): track Vulkan presents through DxgKrnl events
+feat(fps): report 1% low frame rate
 fix(gpu): ignore software adapters when summing VRAM
 perf(metrics): reuse the PDH buffer between samples
 docs: explain why FPS needs administrator rights
@@ -217,8 +217,6 @@ Manual checks before a release:
 - Exclusive fullscreen games draw above all desktop windows; the overlay
   needs borderless/windowed mode. This is by design (no injection).
 - FPS needs administrator rights (ETW real-time session).
-- FPS currently covers Direct3D 9-12 games; Vulkan and OpenGL titles that do
-  not present through DXGI show `–`.
 - Metrics are per process; multi-process apps (browsers, some launchers)
   only show the process that owns the focused window.
 - CPU temperature requires HWiNFO with shared memory enabled (see above).

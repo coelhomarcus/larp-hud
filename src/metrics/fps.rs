@@ -1,10 +1,19 @@
 //! Frame rate measurement through Event Tracing for Windows (ETW).
 //!
 //! This is the same technique PresentMon, CapFrameX and Intel's tools use:
-//! the Direct3D runtime already emits a "present" event for every frame, and
-//! we simply listen to it. Nothing is injected into the game, no graphics API
-//! is hooked and the game process is never opened, which keeps this invisible
-//! to anti-cheat software.
+//! Windows already emits a "present" event for every frame, and we simply
+//! listen to it. Nothing is injected into the game, no graphics API is hooked
+//! and the game process is never opened, which keeps this invisible to
+//! anti-cheat software.
+//!
+//! Two sources are combined per process:
+//! - **Runtime** events from the DXGI and D3D9 runtimes (Direct3D 9-12). One
+//!   event per `Present` call: the most precise source.
+//! - **Kernel** events from the graphics kernel (DxgKrnl), emitted for every
+//!   present that reaches the display stack whatever the API. This covers
+//!   OpenGL (e.g. Minecraft / `javaw.exe`), Vulkan and anything else that does
+//!   not go through DXGI. Used only when a process has no runtime events, so
+//!   Direct3D frames are never counted twice.
 //!
 //! Real-time ETW sessions require administrator rights (or membership in the
 //! "Performance Log Users" group). Without them the FPS readout is disabled.
@@ -27,6 +36,15 @@ const DXGI_PRESENT_MPO_START: u16 = 55;
 /// Microsoft-Windows-D3D9 (older games).
 const D3D9_PROVIDER: &str = "783ACA0A-790E-4D7F-8451-AA850511C6B9";
 const D3D9_PRESENT_START: u16 = 1;
+/// "Events" keyword of the DXGI and D3D9 providers.
+const RUNTIME_KEYWORD: u64 = 0x2;
+/// Microsoft-Windows-DxgKrnl (every API: OpenGL, Vulkan, Direct3D, GDI).
+const DXGKRNL_PROVIDER: &str = "802EC45A-1E99-4B83-9920-87C98277BA9D";
+/// `Present_Info` (task "Present"): logged at the end of every D3DKMTPresent,
+/// in the context of the presenting process.
+const DXGKRNL_PRESENT_INFO: u16 = 184;
+/// "Present" keyword: keeps the session to present-related kernel events only.
+const DXGKRNL_PRESENT_KEYWORD: u64 = 0x800_0000;
 
 /// ETW timestamps are FILETIME values: 100 ns ticks.
 const TICKS_PER_SEC: i64 = 10_000_000;
@@ -39,7 +57,22 @@ const STALE_TICKS: i64 = 2 * TICKS_PER_SEC;
 /// Window used for the min / max readout.
 const RANGE_WINDOW: Duration = Duration::from_secs(10);
 
-type Presents = Arc<Mutex<HashMap<u32, VecDeque<i64>>>>;
+/// Present timestamps per process.
+type PresentMap = HashMap<u32, VecDeque<i64>>;
+
+#[derive(Default)]
+struct Presents {
+    runtime: PresentMap,
+    kernel: PresentMap,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Runtime,
+    Kernel,
+}
+
+type SharedPresents = Arc<Mutex<Presents>>;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FpsSample {
@@ -55,7 +88,7 @@ pub struct FpsSample {
 
 pub struct FpsTracker {
     _trace: UserTrace,
-    presents: Presents,
+    presents: SharedPresents,
     history_pid: u32,
     history: VecDeque<(Instant, f32)>,
 }
@@ -63,35 +96,63 @@ pub struct FpsTracker {
 impl FpsTracker {
     /// Starts the ETW session. Fails without administrator rights.
     pub fn start() -> Result<Self, String> {
-        // A crashed previous run may have left the session alive.
+        let presents: SharedPresents = Arc::default();
+        // If the kernel provider cannot be enabled, Direct3D FPS still works.
+        let trace = Self::start_session(&presents, true).or_else(|_| Self::start_session(&presents, false))?;
+        Ok(Self { _trace: trace, presents, history_pid: 0, history: VecDeque::new() })
+    }
+
+    fn start_session(presents: &SharedPresents, with_kernel: bool) -> Result<UserTrace, String> {
+        // A crashed previous run (or a failed attempt) may have left the session alive.
         let _ = stop_trace_by_name(SESSION_NAME);
 
-        let presents: Presents = Arc::default();
-        let provider = |guid: &str, ids: Vec<u16>| {
-            let sink = Arc::clone(&presents);
+        let provider = |guid: &str, keyword: u64, ids: Vec<u16>, source: Source| {
+            let sink = Arc::clone(presents);
+            let wanted = ids.clone();
             Provider::by_guid(guid)
+                .any(keyword)
+                .level(4)
                 .add_filter(EventFilter::ByEventIds(ids))
-                .add_callback(move |record: &EventRecord, _: &SchemaLocator| record_present(&sink, record))
+                .add_callback(move |record: &EventRecord, _: &SchemaLocator| {
+                    // The ID filter runs inside ETW; this check keeps us correct
+                    // even where a provider ignores it.
+                    if wanted.contains(&record.event_id()) {
+                        record_present(&sink, record, source);
+                    }
+                })
                 .build()
         };
 
-        let trace = UserTrace::new()
+        let mut builder = UserTrace::new()
             .named(SESSION_NAME.to_owned())
-            .enable(provider(DXGI_PROVIDER, vec![DXGI_PRESENT_START, DXGI_PRESENT_MPO_START]))
-            .enable(provider(D3D9_PROVIDER, vec![D3D9_PRESENT_START]))
-            .start_and_process()
-            .map_err(|e| format!("{e:?}"))?;
-
-        Ok(Self { _trace: trace, presents, history_pid: 0, history: VecDeque::new() })
+            .enable(provider(
+                DXGI_PROVIDER,
+                RUNTIME_KEYWORD,
+                vec![DXGI_PRESENT_START, DXGI_PRESENT_MPO_START],
+                Source::Runtime,
+            ))
+            .enable(provider(D3D9_PROVIDER, RUNTIME_KEYWORD, vec![D3D9_PRESENT_START], Source::Runtime));
+        if with_kernel {
+            builder = builder.enable(provider(
+                DXGKRNL_PROVIDER,
+                DXGKRNL_PRESENT_KEYWORD,
+                vec![DXGKRNL_PRESENT_INFO],
+                Source::Kernel,
+            ));
+        }
+        builder.start_and_process().map_err(|e| format!("{e:?}"))
     }
 
     /// Frame statistics for `pid`, or `None` if it has not presented any frames.
     pub fn sample(&mut self, pid: u32) -> Option<FpsSample> {
         let now = now_ticks();
         let (fps, frame_time_ms, frame_fps) = {
-            let mut map = self.presents.lock().ok()?;
-            map.retain(|_, q| q.back().is_some_and(|&t| now - t < FORGET_TICKS));
-            let presents = map.get(&pid)?;
+            let mut guard = self.presents.lock().ok()?;
+            let all = &mut *guard;
+            for map in [&mut all.runtime, &mut all.kernel] {
+                map.retain(|_, q| q.back().is_some_and(|&t| now - t < FORGET_TICKS));
+            }
+            let presents = pick_source(all, pid, now)?;
             let (fps, frame_time_ms) = compute_rate(presents, now)?;
             let frame_fps = if fps > 0.0 { frame_rates(presents) } else { Vec::new() };
             (fps, frame_time_ms, frame_fps)
@@ -113,14 +174,27 @@ impl FpsTracker {
     }
 }
 
-fn record_present(presents: &Presents, record: &EventRecord) {
+fn record_present(presents: &SharedPresents, record: &EventRecord, source: Source) {
     let ts = record.raw_timestamp();
-    let Ok(mut map) = presents.lock() else { return };
+    let Ok(mut all) = presents.lock() else { return };
+    let map = match source {
+        Source::Runtime => &mut all.runtime,
+        Source::Kernel => &mut all.kernel,
+    };
     let queue = map.entry(record.process_id()).or_default();
     queue.push_back(ts);
     while queue.front().is_some_and(|&t| ts - t > KEEP_TICKS) {
         queue.pop_front();
     }
+}
+
+/// Runtime (Direct3D) presents when the process is producing them, otherwise
+/// kernel presents (OpenGL, Vulkan, ...). Never mixes both.
+fn pick_source(all: &Presents, pid: u32, now: i64) -> Option<&VecDeque<i64>> {
+    let fresh = |q: &&VecDeque<i64>| q.back().is_some_and(|&t| now - t < STALE_TICKS);
+    let runtime = all.runtime.get(&pid);
+    let kernel = all.kernel.get(&pid);
+    runtime.filter(fresh).or(kernel.filter(fresh)).or(runtime).or(kernel)
 }
 
 /// Returns (fps, average frame time in ms) from the last second of presents.
@@ -185,6 +259,34 @@ mod tests {
         let q = frames(60, 120);
         let now = *q.back().unwrap() + 3 * TICKS_PER_SEC;
         assert_eq!(compute_rate(&q, now), Some((0.0, 0.0)));
+    }
+
+    #[test]
+    fn prefers_runtime_presents_over_kernel() {
+        let mut all = Presents::default();
+        all.runtime.insert(1, frames(60, 10));
+        all.kernel.insert(1, frames(120, 10));
+        let now = *all.runtime[&1].back().unwrap();
+        assert_eq!(pick_source(&all, 1, now), all.runtime.get(&1));
+    }
+
+    #[test]
+    fn falls_back_to_kernel_presents() {
+        let mut all = Presents::default();
+        all.kernel.insert(7, frames(60, 10));
+        let now = *all.kernel[&7].back().unwrap();
+        assert_eq!(pick_source(&all, 7, now), all.kernel.get(&7));
+        assert_eq!(pick_source(&all, 8, now), None);
+    }
+
+    #[test]
+    fn stale_runtime_yields_to_live_kernel() {
+        let mut all = Presents::default();
+        all.runtime.insert(1, frames(60, 10));
+        let later: VecDeque<i64> = frames(60, 10).iter().map(|t| t + 5 * TICKS_PER_SEC).collect();
+        let now = *later.back().unwrap();
+        all.kernel.insert(1, later);
+        assert_eq!(pick_source(&all, 1, now), all.kernel.get(&1));
     }
 
     #[test]

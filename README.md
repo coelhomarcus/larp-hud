@@ -72,7 +72,7 @@ hide_from_capture = false   # hide the overlay from screenshots and streams
 
 | Metric | Source |
 | --- | --- |
-| FPS / frame graph | ETW present events from DXGI and D3D9 |
+| FPS / frame graph | ETW present events from DXGI and D3D9, or the graphics kernel for OpenGL / Vulkan |
 | CPU usage / clocks | `GetProcessTimes`, processor performance counters |
 | RAM | `GetProcessMemoryInfo`, `GlobalMemoryStatusEx` |
 | GPU / VRAM | Windows GPU performance counters (same as Task Manager), DXGI |
@@ -91,7 +91,6 @@ The portable executable is `target/release/larp-hud.exe`.
 
 ## Roadmap
 
-- [ ] FPS for Vulkan / OpenGL games (DxgKrnl ETW events)
 - [ ] 1% lows
 - [ ] Aggregate multi-process apps (browsers, launchers)
 - [ ] GPU clocks and power
