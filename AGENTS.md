@@ -248,8 +248,9 @@ Rules:
 - Summary line at most 72 characters, imperative mood ("add", not "added").
 - Breaking changes (config format, hotkeys, behavior) use `!` after the type
   or a `BREAKING CHANGE:` footer.
-- Branch names: `<type>/<short-description>`, e.g. `feat/vulkan-fps`.
-- `main` must always build. Work on branches and merge through pull requests.
+- Commit directly on `main`; do not create branches or pull requests.
+  `main` must always build.
+- Push only when the maintainer asks for it.
 
 ## Build, test, run
 
