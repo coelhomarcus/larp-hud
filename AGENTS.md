@@ -126,9 +126,10 @@ and a green frame graph with min/max labels. Keep it that way; visual changes
 need a screenshot in the PR.
 
 There are no keyboard shortcuts; everything is set from the tray menu
-(left or right click). Modes: Off, FPS only, FPS + graph, Compact
-(FPS, CPU usage and temperature, GPU usage and temperature), Full
-(everything).
+(left or right click). Modes: Off, FPS only, FPS + graph, Benchmark
+(FPS, 1% low, frame time, graph), Compact (FPS, CPU usage and
+temperature, GPU usage and temperature), Temperatures, Hardware (CPU,
+GPU and RAM in detail, no FPS) and Full (everything).
 
 ## Code conventions
 

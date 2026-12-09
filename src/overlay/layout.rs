@@ -93,10 +93,19 @@ fn gigabytes(used: Option<u64>, total: Option<u64>) -> String {
 /// Builds the overlay line for the configured mode. Empty for [`Mode::Off`].
 pub fn build(s: &Snapshot, config: &Config) -> Line {
     let all = config.system_wide;
+    let sep = || vec![Item::Separator];
     match config.mode {
         Mode::Off => Vec::new(),
         Mode::Fps => fps_only(s),
         Mode::Graph => [fps(s), vec![Item::Separator], graph(s)].concat(),
+        Mode::Benchmark => benchmark(s),
+        Mode::Temperatures => [
+            temperature_only("CPU", Tone::Cpu, s.cpu_temperature_c),
+            sep(),
+            temperature_only("GPU", Tone::Gpu, s.gpu.temperature_c),
+        ]
+        .concat(),
+        Mode::Hardware => [cpu(s, all, true), sep(), gpu(s, all, true), sep(), ram(s, all)].concat(),
         Mode::Compact => {
             [fps(s), vec![Item::Separator], cpu(s, all, false), vec![Item::Separator], gpu(s, all, false)].concat()
         }
@@ -135,6 +144,21 @@ fn fps(s: &Snapshot) -> Line {
         None => line.push(value(format!(" {MISSING}"))),
     }
     line
+}
+
+/// `FPS 143  ↓121 ↑165 | 1% LOW 98 | 6.99ms | graph`.
+fn benchmark(s: &Snapshot) -> Line {
+    let mut line = fps(s);
+    let Some(f) = s.fps.as_ref().filter(|f| s.fps_available && f.fps > 0.0) else { return line };
+    line.extend([Item::Separator, label("1% LOW", Tone::FpsLabel), value(format!(" {}", int(f.one_percent_low)))]);
+    line.extend([Item::Separator, value(format!("{:.2}", f.frame_time_ms)), unit("ms")]);
+    line.push(Item::Separator);
+    line.extend(graph(s));
+    line
+}
+
+fn temperature_only(name: &str, tone: Tone, celsius: Option<f32>) -> Line {
+    vec![label(name, tone), value(format!(" {}", int(celsius))), unit("℃")]
 }
 
 /// `1% LOW 38`, empty while FPS is unavailable.
@@ -262,6 +286,26 @@ mod tests {
         assert_eq!(
             app(&sample(), Mode::Full),
             "FPS 57  ↓44 ↑69  1% LOW 38 | [graph] | CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
+        );
+    }
+
+    #[test]
+    fn benchmark_mode() {
+        assert_eq!(app(&sample(), Mode::Benchmark), "FPS 57  ↓44 ↑69 | 1% LOW 38 | 17.50ms | [graph]");
+        let s = Snapshot { fps_available: false, ..sample() };
+        assert_eq!(app(&s, Mode::Benchmark), "FPS admin");
+    }
+
+    #[test]
+    fn temperatures_mode() {
+        assert_eq!(app(&sample(), Mode::Temperatures), "CPU 62℃ | GPU 57℃");
+    }
+
+    #[test]
+    fn hardware_mode() {
+        assert_eq!(
+            app(&sample(), Mode::Hardware),
+            "CPU 27%  4.18/↑4.30GHz  62℃ | GPU 58%  57℃  14.0/16.0GB | RAM 1.5/32.0GB"
         );
     }
 

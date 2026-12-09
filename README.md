@@ -21,7 +21,10 @@ of it, and lives in the system tray.
    | Off | Nothing |
    | FPS only | `143` |
    | FPS + graph | `FPS 64 ↓56 ↑69 │ frame graph` |
+   | Benchmark | `FPS 143 ↓121 ↑165 │ 1% LOW 98 │ 6.99ms │ frame graph` |
    | Compact | `FPS 65 ↓59 ↑69 │ CPU 28% 61℃ │ GPU 60% 57℃` |
+   | Temperatures | `CPU 61℃ │ GPU 57℃` |
+   | Hardware | `CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
    | Full | `FPS 57 ↓44 ↑69 1% LOW 38 │ graph │ CPU 27% 4.18/↑4.30GHz 61℃ │ GPU 58% 57℃ 3.4/15.7GB │ RAM 2.1/31.9GB` |
 
    - `↓` / `↑`: lowest / highest FPS over the last 10 seconds.
@@ -64,7 +67,7 @@ deliberately never does.
 Settings are saved to `larp-hud.toml` next to the executable:
 
 ```toml
-mode = "compact"            # off | fps | graph | compact | full
+mode = "compact"            # off | fps | graph | benchmark | compact | temperatures | hardware | full
 corner = "top_left"         # top_left | top_right | bottom_left | bottom_right
 font_size = 14.0            # at 100% display scaling
 background_opacity = 0.9    # 0.0 - 1.0 (also in the tray menu)

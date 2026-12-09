@@ -13,22 +13,40 @@ pub enum Mode {
     Fps,
     /// FPS with min/max and a frame graph.
     Graph,
-    /// FPS, CPU and GPU usage.
+    /// Frame pacing: FPS, 1% low, frame time and the frame graph.
+    Benchmark,
+    /// FPS, CPU and GPU usage and temperatures.
     #[default]
     Compact,
+    /// CPU and GPU temperatures only.
+    Temperatures,
+    /// CPU, GPU and memory in detail, without FPS (for non-game apps).
+    Hardware,
     /// Everything: FPS, graph, CPU, GPU, temperatures, clocks and memory.
     Full,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [Mode::Off, Mode::Fps, Mode::Graph, Mode::Compact, Mode::Full];
+    pub const ALL: [Mode; 8] = [
+        Mode::Off,
+        Mode::Fps,
+        Mode::Graph,
+        Mode::Benchmark,
+        Mode::Compact,
+        Mode::Temperatures,
+        Mode::Hardware,
+        Mode::Full,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Off => "Off",
             Mode::Fps => "FPS only",
             Mode::Graph => "FPS + graph",
+            Mode::Benchmark => "Benchmark",
             Mode::Compact => "Compact",
+            Mode::Temperatures => "Temperatures",
+            Mode::Hardware => "Hardware",
             Mode::Full => "Full",
         }
     }
