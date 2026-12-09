@@ -192,18 +192,21 @@ impl FpsTracker {
     }
 
     /// Frame statistics for `pid`, or `None` if it has not presented any frames.
-    pub fn sample(&mut self, pid: u32) -> Option<FpsSample> {
+    /// Samples the app made of `pids` (focused process first). The frame
+    /// rate comes from whichever of them is presenting frames.
+    pub fn sample(&mut self, pids: &[u32]) -> Option<FpsSample> {
         let now = now_ticks();
-        if self.history_pid != pid {
-            self.history_pid = pid;
-            self.history.clear();
-            self.frames = FrameLog::default();
-        }
         let (fps, frame_time_ms, frame_fps) = {
             let mut guard = self.presents.lock().ok()?;
             let all = &mut *guard;
             for map in [&mut all.runtime, &mut all.kernel] {
                 map.retain(|_, q| q.back().is_some_and(|&t| now - t < FORGET_TICKS));
+            }
+            let pid = pick_pid(all, pids, now)?;
+            if self.history_pid != pid {
+                self.history_pid = pid;
+                self.history.clear();
+                self.frames = FrameLog::default();
             }
             let presents = pick_source(all, pid, now)?;
             let (fps, frame_time_ms) = compute_rate(presents, now)?;
@@ -237,6 +240,15 @@ fn record_present(presents: &SharedPresents, record: &EventRecord, source: Sourc
     while queue.front().is_some_and(|&t| ts - t > KEEP_TICKS) {
         queue.pop_front();
     }
+}
+
+/// The first of `pids` presenting frames right now, else the first one with
+/// any presents, else the focused process.
+fn pick_pid(all: &Presents, pids: &[u32], now: i64) -> Option<u32> {
+    let presents = |pid: &u32| all.runtime.get(pid).into_iter().chain(all.kernel.get(pid));
+    let fresh = |pid: &&u32| presents(pid).any(|q| q.back().is_some_and(|&t| now - t < STALE_TICKS));
+    let any = |pid: &&u32| presents(pid).next().is_some();
+    pids.iter().find(fresh).or_else(|| pids.iter().find(any)).or(pids.first()).copied()
 }
 
 /// Runtime (Direct3D) presents when the process is producing them, otherwise
@@ -351,6 +363,18 @@ mod tests {
     fn single_frame_has_no_rate() {
         let q = frames(60, 1);
         assert_eq!(compute_rate(&q, *q.back().unwrap()), None);
+    }
+
+    #[test]
+    fn picks_the_presenting_process_of_an_app() {
+        let mut all = Presents::default();
+        let now = 1_002 * TICKS_PER_SEC;
+        all.kernel.insert(7, frames(60, 120));
+        // The focused process (5) draws nothing; its child (7) renders.
+        assert_eq!(pick_pid(&all, &[5, 6, 7], now), Some(7));
+        all.runtime.insert(5, frames(60, 120));
+        assert_eq!(pick_pid(&all, &[5, 6, 7], now), Some(5));
+        assert_eq!(pick_pid(&all, &[9], now), Some(9));
     }
 
     #[test]

@@ -22,13 +22,13 @@ use super::pdh::{self, FMT_DOUBLE, FMT_LARGE, Query};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GpuSample {
-    /// Busiest engine used by the target process, 0-100.
+    /// Busiest engine used by the target app's processes, 0-100.
     pub process_percent: Option<f32>,
     /// Busiest engine across all processes and adapters, 0-100.
     pub total_percent: Option<f32>,
     /// Dedicated video memory installed (hardware adapters only).
     pub vram_total: Option<u64>,
-    /// Dedicated video memory used by the target process.
+    /// Dedicated video memory used by the target app's processes.
     pub process_vram: Option<u64>,
     /// Dedicated video memory used by all processes.
     pub vram_used: Option<u64>,
@@ -67,7 +67,8 @@ impl GpuSampler {
         Self { counters, adapters, vram_total, buffer: Vec::new() }
     }
 
-    pub fn sample(&mut self, target_pid: Option<u32>) -> GpuSample {
+    /// Samples the GPU; per-app values are summed over `target` pids.
+    pub fn sample(&mut self, target: &[u32]) -> GpuSample {
         let mut sample = GpuSample {
             vram_total: self.vram_total,
             temperature_c: self.adapters.iter().filter_map(|luid| adapter_temperature(*luid)).reduce(f32::max),
@@ -81,25 +82,25 @@ impl GpuSampler {
 
         // Per engine: summed over all processes, and over the target only.
         let mut all: HashMap<String, f64> = HashMap::new();
-        let mut target: HashMap<String, f64> = HashMap::new();
+        let mut app: HashMap<String, f64> = HashMap::new();
         let engine_ok = pdh::read_array(c.engine, FMT_DOUBLE, &mut self.buffer, |name, value| {
             let Some(instance) = EngineInstance::parse(name) else { return };
             // SAFETY: requested as a double.
             let value = unsafe { value.doubleValue };
             *all.entry(instance.engine.to_owned()).or_default() += value;
-            if Some(instance.pid) == target_pid {
-                *target.entry(instance.engine.to_owned()).or_default() += value;
+            if target.contains(&instance.pid) {
+                *app.entry(instance.engine.to_owned()).or_default() += value;
             }
         });
         if engine_ok {
             sample.total_percent = Some(busiest(&all));
-            sample.process_percent = target_pid.map(|_| busiest(&target));
+            sample.process_percent = (!target.is_empty()).then(|| busiest(&app));
         }
 
-        if let Some(pid) = target_pid {
+        if !target.is_empty() {
             let mut vram = 0u64;
             let ok = pdh::read_array(c.process_memory, FMT_LARGE, &mut self.buffer, |name, value| {
-                if parse_pid(name) == Some(pid) {
+                if parse_pid(name).is_some_and(|pid| target.contains(&pid)) {
                     // SAFETY: requested as a 64-bit integer.
                     vram += unsafe { value.largeValue }.max(0) as u64;
                 }

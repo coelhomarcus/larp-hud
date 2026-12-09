@@ -31,8 +31,9 @@ of it, and lives in the system tray.
    - `1% LOW`: the frame rate 99% of the frames of the last 10 seconds beat;
      it drops on stutter even when the average looks fine.
    - `CPU 27%`: the app's share of the whole CPU, like Task Manager.
-   - GPU %, VRAM and RAM belong to the focused app; clocks, temperatures and
-     totals are system-wide.
+   - GPU %, VRAM and RAM belong to the focused app (all of its processes, for
+     browsers and launchers); clocks, temperatures and totals are
+     system-wide.
    - Tick **Whole PC usage** in the tray menu to show CPU, GPU, VRAM and RAM
      for the entire machine instead. FPS always belongs to the focused app.
 

@@ -185,7 +185,10 @@ impl App {
     fn on_snapshot(&mut self) {
         let Some(snapshot) = self.latest.lock().ok().and_then(|mut s| s.take()) else { return };
         self.snapshot = snapshot;
-        let name = self.snapshot.process.as_ref().map(|p| p.name.clone());
+        let name = self.snapshot.process.as_ref().map(|p| match p.processes {
+            0 | 1 => p.name.clone(),
+            n => format!("{} ({n} processes)", p.name),
+        });
         if name != self.tracked {
             self.tracked = name;
             self.refresh_tooltip();

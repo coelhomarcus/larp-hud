@@ -237,6 +237,7 @@ mod tests {
         Snapshot {
             process: Some(ProcessSample {
                 name: "game.exe".into(),
+                processes: 1,
                 cpu_percent: Some(27.4),
                 ram_bytes: Some(3 * GB / 2),
             }),

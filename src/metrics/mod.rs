@@ -90,14 +90,16 @@ fn run(stop: &AtomicBool, interval_ms: &AtomicU64, publish: impl Fn(Snapshot)) {
             target = Some((pid, hwnd.0 as isize));
         }
         let pid = target.map(|(pid, _)| pid);
+        // The focused process plus its same-executable relatives (browsers, launchers).
+        let app = pid.map(process::app_group).unwrap_or_default();
 
         #[cfg_attr(not(debug_assertions), expect(unused_mut))]
         let mut snapshot = Snapshot {
-            process: pid.and_then(|pid| proc_sampler.sample(pid)),
+            process: proc_sampler.sample(&app),
             foreground_hwnd: target.map_or(0, |(_, hwnd)| hwnd),
-            fps: fps.as_mut().zip(pid).and_then(|(f, pid)| f.sample(pid)),
+            fps: fps.as_mut().and_then(|f| f.sample(&app)),
             fps_available: fps.is_some(),
-            gpu: gpu.sample(pid),
+            gpu: gpu.sample(&app),
             cpu: cpu.as_mut().map(|c| c.sample()).unwrap_or_default(),
             cpu_temperature_c: sensors::cpu_temperature(),
             ram: system::memory(),

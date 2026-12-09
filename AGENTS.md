@@ -107,6 +107,7 @@ Data flows one way: `metrics` -> `Snapshot` -> `overlay::layout` -> `overlay`.
 | 1% low | Same ETW events | 1000 / nearest-rank 99th-percentile frame time over the last 10 s. |
 | Frame graph | Same ETW events | Instantaneous FPS per frame; red = below 70% of the median. |
 | App CPU % | `GetProcessTimes` delta / logical CPUs | Share of the whole machine, like Task Manager. |
+| App process group | Toolhelp process snapshot | Focused process plus ancestors / descendants with the same executable; app CPU, RAM, GPU and VRAM are summed over them, FPS comes from whichever one presents. |
 | CPU clock / `↑` max | PDH `% Processor Performance` x `Processor Frequency` | Average and fastest core. |
 | CPU temperature | HWiNFO shared memory | Only while HWiNFO runs with "Shared Memory Support". Shown as `–℃` otherwise. |
 | App GPU %, VRAM | PDH `GPU Engine`, `GPU Process Memory` | Busiest engine, same as Task Manager. VRAM shown as app / installed. |
@@ -226,7 +227,7 @@ Manual checks before a release:
 - Exclusive fullscreen games draw above all desktop windows; the overlay
   needs borderless/windowed mode. This is by design (no injection).
 - FPS needs administrator rights (ETW real-time session).
-- Metrics are per process; multi-process apps (browsers, some launchers)
-  only show the process that owns the focused window.
+- Multi-process apps are grouped by executable name; helpers with a
+  different name (e.g. a game started by a launcher) are not included.
 - CPU temperature requires HWiNFO with shared memory enabled (see above).
 - Frame-generation (DLSS/FSR FG) FPS is not distinguished from rendered FPS.
